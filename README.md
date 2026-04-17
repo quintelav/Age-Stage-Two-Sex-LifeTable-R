@@ -73,21 +73,21 @@ Substitua o caminho da variável `file_path` pela localização exata do seu arq
 file_path  <- "C:/caminho/para/o/seu/arquivo.xlsx" 
 out_prefix <- "Nome_Do_Seu_Projeto" # Prefixo para os arquivos gerados
 
+Markdown
 ### Passo 2: Ajustar o Número de Casais (Correção de Fecundidade)
 Indique quantos casais reais foram acompanhados para recolha de dados de postura. Este valor corrige a taxa $m_x$ em relação à coorte inicial.
 
 ```R
 casais_GVT <- 28 # Número de casais na população resistente
 casais_JDR <- 28 # Número de casais na população suscetível
-
-### Passo 3: Ajustar os Nomes das Abas do Excel
+Passo 3: Ajustar os Nomes das Abas do Excel
 Na Seção 2, certifique-se de que o script lê os nomes exatos das planilhas (sheets) do seu ficheiro Excel.
 
+R
 # Substitua pelos nomes das abas do seu ficheiro
 dat_RR <- read_excel(file_path, sheet = "Sua_Aba_Resistente") %>% clean_data()
 dat_SS <- read_excel(file_path, sheet = "Sua_Aba_Suscetivel") %>% clean_data()
-
-### Passo 4: Executar a Análise
+Passo 4: Executar a Análise
 Selecione todo o código (Ctrl + A) e execute (Ctrl + Enter). O script processará os dados e mostrará o progresso do Bootstrap (de 10% em 10%) na consola do R.
 
 📊 Resultados Gerados
@@ -108,7 +108,6 @@ _mx.png, _Vxj.png, _exj.png: Curvas de fecundidade, valor reprodutivo e expectat
 _Params_Boxplot.png: Distribuição das estimativas do Bootstrap.
 
 📚 Referências Científicas
-
 Chi, H., & Liu, H. (1985). Two new methods for the study of insect population ecology. Bulletin of the Institute of Zoology, Academia Sinica, 24(2), 225-240.
 
 Chi, H. (1988). Life-table analysis incorporating both sexes and variable development rates among individuals. Environmental Entomology, 17(1), 26-34.
