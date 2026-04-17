@@ -84,8 +84,8 @@ Na Seção 2, certifique-se de que o script lê os nomes exatos das planilhas (s
 
 
 # Substitua pelos nomes das abas do seu ficheiro
-dat_RR <- read_excel(file_path, sheet = "Sua_Aba_Resistente") %>% clean_data()
-dat_SS <- read_excel(file_path, sheet = "Sua_Aba_Suscetivel") %>% clean_data()
+`dat_RR <- read_excel(file_path, sheet = "Sua_Aba_Resistente") %>% clean_data()`
+`dat_SS <- read_excel(file_path, sheet = "Sua_Aba_Suscetivel") %>% clean_data()`
 
 ### Passo 4: Executar a Análise
 Selecione todo o código (Ctrl + A) e execute (Ctrl + Enter). O script processará os dados e mostrará o progresso do Bootstrap (de 10% em 10%) na consola do R.
@@ -94,18 +94,18 @@ Selecione todo o código (Ctrl + A) e execute (Ctrl + Enter). O script processar
 Os resultados serão guardados automaticamente na sua pasta de trabalho (getwd()):
 
 ## 📂 Tabelas (.csv)
-_comparison.csv: Resumo dos parâmetros demográficos com IC 95%.
+comparison.csv: Resumo dos parâmetros demográficos com IC 95%.
 
-_lt_table.csv, _Sxj.csv, _Vxj.csv, _exj.csv, _lxsex.csv: Tabelas detalhadas de cada parâmetro.
+`lt_table.csv, _Sxj.csv, _Vxj.csv, _exj.csv, _lxsex.csv: Tabelas detalhadas de cada parâmetro.`
 
 ## 🖼️ Gráficos (.png)
-_Sxj_Paineis.png: Sobrevivência por idade e estágio biológico.
+`Sxj_Paineis.png: Sobrevivência por idade e estágio biológico.`
 
-_lx_sex_Melhorado.png: Sobrevivência geral e por sexo.
+`lx_sex_Melhorado.png: Sobrevivência geral e por sexo.`
 
-_mx.png, _Vxj.png, _exj.png: Curvas de fecundidade, valor reprodutivo e expectativa de vida (Eixo X: 0-50 dias).
+`mx.png, _Vxj.png, _exj.png: Curvas de fecundidade, valor reprodutivo e expectativa de vida (Eixo X: 0-50 dias).`
 
-_Params_Boxplot.png: Distribuição das estimativas do Bootstrap.
+Params_Boxplot.png: Distribuição das estimativas do Bootstrap.
 
 ## 📚 Referências Científicas
 Chi, H., & Liu, H. (1985). Two new methods for the study of insect population ecology. Bulletin of the Institute of Zoology, Academia Sinica, 24(2), 225-240.
