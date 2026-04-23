@@ -219,6 +219,55 @@ comp_df <- left_join(
 )
 
 # ------------------------------------------------------------------------------
+# 5B. TESTE ESTATÍSTICO: BOOTSTRAP PAREADO DAS DIFERENÇAS
+# ------------------------------------------------------------------------------
+cat("\n==========================================================================\n")
+cat("   TESTE ESTATÍSTICO: BOOTSTRAP PAREADO DAS DIFERENÇAS (GVT - JDR)          \n")
+cat("==========================================================================\n\n")
+
+params_interesse <- c("R0", "rm", "lambda", "T", "DT")
+resultados_teste <- data.frame()
+
+for (param in params_interesse) {
+  # 1. Diferença Observada (GVT-Aba - JDR1-Sus)
+  D_obs <- res_RR$params[[param]] - res_SS$params[[param]]
+  
+  # 2. Distribuição Bootstrap da Diferença (D_boot)
+  # Operação vetorizada custo computacional zero
+  D_boot <- boot_RR[[param]] - boot_SS[[param]]
+  
+  # 3. Intervalo de Confiança da Diferença (95%)
+  IC_inf <- quantile(D_boot, 0.025, na.rm = TRUE)
+  IC_sup <- quantile(D_boot, 0.975, na.rm = TRUE)
+  
+  # 4. Cálculo do P-valor Bicaudal (Método das Caudas)
+  # Calcula a proporção de valores que cruzam o 0 e multiplica por 2 (bicaudal)
+  p_valor <- 2 * min(mean(D_boot > 0, na.rm = TRUE), mean(D_boot < 0, na.rm = TRUE))
+  
+  # 5. Regra de Decisão Visual (Baseada no IC não conter o zero)
+  sig <- ifelse(IC_inf > 0 | IC_sup < 0, "* Sig", "ns")
+  
+  # Salvar na tabela
+  resultados_teste <- rbind(resultados_teste, data.frame(
+    Parametro = param,
+    Diferenca_Obs = D_obs,
+    IC_Inferior = IC_inf,
+    IC_Superior = IC_sup,
+    P_Valor = p_valor,
+    Significancia = sig
+  ))
+}
+
+# Arredondar para visualização limpa
+tabela_teste_visual <- resultados_teste %>%
+  mutate(across(where(is.numeric), ~round(.x, 5)))
+
+print(tabela_teste_visual, row.names = FALSE)
+
+# Exportar o resultado do teste estatístico
+write.csv(resultados_teste, paste0(out_prefix, "_Statistical_Test.csv"), row.names = FALSE)
+
+# ------------------------------------------------------------------------------
 # 6. EXPORTAÇÃO DE TABELAS
 # [MELHORIA: função utilitária elimina os 5 blocos repetidos de write.csv]
 # ------------------------------------------------------------------------------
