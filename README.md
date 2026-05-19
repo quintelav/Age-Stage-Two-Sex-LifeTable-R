@@ -1,112 +1,144 @@
-# 🐛 Demografia e Custo de Adaptação (Fitness Cost) em Insetos
-**Análise de Tabela de Vida Idade-Estágio para Ambos os Sexos (Age-Stage, Two-Sex Life Table)**
+# 🐛 Age‑Stage, Two‑Sex Life Table (Chi & Liu)  
+### Análise Demográfica e Custo de Adaptação (Fitness Cost) em *Phthorimaea absoluta*
 
-![R](https://img.shields.io/badge/R-276DC3?style=for-the-badge&logo=r&logoColor=white)
-![ggplot2](https://img.shields.io/badge/ggplot2-333333?style=for-the-badge&logo=r&logoColor=white)
+![R](https://img.shields.io/badge/R-4.3.0-276DC3?style=for-the-badge&logo=r&logoColor=white)
+![Language](https://img.shields.io/badge/Language-R-blue?style=for-the-badge)
+![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-v3.0-orange?style=for-the-badge)
+![DOI](https://img.shields.io/badge/DOI-pending-lightgrey?style=for-the-badge)
 
-Este repositório fornece um *pipeline* estatístico completo em linguagem R para avaliar o impacto demográfico (custo de adaptação/fitness cost) da resistência a inseticidas em populações de insetos, utilizando *Phthorimaea absoluta* como modelo de estudo (populações **JDR1-Sus** e **GVT-Aba**).
+Este repositório contém um **pipeline estatístico completo em R** para análise demográfica baseada na **Tabela de Vida Idade‑Estágio para Ambos os Sexos** (*Age‑Stage, Two‑Sex Life Table*), conforme Chi & Liu (1985) e Chi (1988).  
+O objetivo é quantificar o **custo de adaptação (fitness cost)** associado à resistência a inseticidas em *Phthorimaea absoluta*, comparando:
 
-O script baseia-se na teoria de **Chi & Liu (1985)** e **Chi (1988)**, permitindo calcular parâmetros demográficos precisos que consideram a taxa variável de desenvolvimento entre indivíduos e a contribuição de ambos os sexos.
+- **JDR1‑Sus** (suscetível)  
+- **GVT‑Aba** (resistente)
 
----
-
-## ✨ Principais Funcionalidades
-
-* **Fator de Correção de Subamostragem:** Inclui uma correção matemática exclusiva para ajustar a fecundidade ($m_x$) quando o número de casais acompanhados na fase adulta é inferior ao número total de indivíduos da coorte inicial ($N_0$).
-* **Estatística Robusta (Bootstrap):** Utiliza reamostragem Bootstrap (5.000 iterações por padrão) para estimar os erros padrão e os intervalos de confiança a 95% de todos os parâmetros populacionais ($R_0$, $r_m$, $\lambda$, $T$, $DT$).
-* **Processamento Paralelo:** Implementação de `future.apply` para dividir o cálculo de Bootstrap pelos vários núcleos do processador, reduzindo drasticamente o tempo de execução.
-* **Gráficos *Ready-to-Publish*:** Gera automaticamente gráficos de alta resolução (400 DPI) utilizando o `ggplot2` com um tema clássico, limpo e padronizado (fundo branco, sem grelhas, eixos independentes), ideal para revistas científicas de alto impacto.
+O script implementa **melhorias estatísticas avançadas**, incluindo ICs BCa, permutação bootstrap e cálculo de fecundidade corrigido.
 
 ---
 
-## ⚙️ Pré-requisitos e Instalação
+## ✨ Principais Melhorias Implementadas (v3)
 
-Para executar este script, precisa de ter o **R** (versão 4.0 ou superior) instalado. Recomenda-se o uso do **RStudio**.
+### 🔹 [E1] Razão sexual observada por idade (pf_x)  
+Estimativa direta da proporção de fêmeas vivas em cada idade.
 
-O script instalará e carregará automaticamente os pacotes necessários na primeira execução. A lista de dependências inclui:
-* `readxl` (para ler os dados base)
-* `dplyr` e `tidyr` (para manipulação de dados)
-* `ggplot2` (para a geração de gráficos)
-* `future.apply` (para o processamento paralelo)
+### 🔹 [E2] Fecundidade (mx) sem fator de correção de casais  
+mx = ovos_totais / fêmeas_vivas — estimador não‑viesado recomendado por Chi & Liu.
 
----
+### 🔹 [E3] Intervalos de Confiança BCa (Bias‑Corrected and Accelerated)  
+Mais robustos para distribuições assimétricas (rm, T, DT).
 
-## 📂 Preparação do Arquivo de Dados (Excel)
+### 🔹 [E4] Teste de Permutação Bootstrap (GVT vs JDR)  
+Inclui:
+- diferença observada (D_obs)  
+- IC 95%  
+- p‑valor bicaudal  
+- indicação de significância  
 
-O script espera um arquivo Excel (`.xlsx`) no formato "Longo" (*Long format*), contendo o rastreio diário de cada indivíduo. 
+### 🔹 Processamento Paralelo  
+Bootstrap distribuído em múltiplos núcleos via `parallel::parLapply`.
 
-**⚠️ REQUISITO CRÍTICO:** O arquivo Excel **deve** conter duas planilhas (abas/sheets) com os seguintes nomes exatos (ou será necessário alterar o código na Seção 2):
-1. `JDR1-Sus` (Para a população suscetível/controle)
-2. `GVT-Aba` (Para a população resistente/tratamento)
-
-### Estrutura das Colunas
-Dentro de cada aba, as colunas devem estar organizadas da seguinte forma (o cabeçalho não é sensível a maiúsculas, o script converte tudo para minúsculas):
-
-| ID | Age | Stage | Alive | Egg | Sex |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | 0 | Egg | 1 | 0 | NA |
-| 1 | 1 | Egg | 1 | 0 | NA |
-| ... | ... | ... | ... | ... | ... |
-| 1 | 25 | Adult | 1 | 42 | F |
-| 2 | 25 | Adult | 1 | 0 | M |
-| 3 | 25 | Dead | 0 | 0 | NA |
-
-* **ID:** Identificador único do indivíduo (ex: 1, 2, 3...).
-* **Age:** Idade em dias (começa em 0).
-* **Stage:** Estágio de desenvolvimento na observação (ex: Egg, L1, L2, L3, L4, Pupa, Adult, Dead).
-* **Alive:** `1` se o indivíduo está vivo naquele dia, `0` se está morto.
-* **Egg:** Número de ovos produzidos **naquele dia** por aquela fêmea específica (deixar `0` para machos e imaturos).
-* **Sex:** Sexo do adulto (`F` para fêmea, `M` para macho). Pode ficar vazio ou `NA` para imaturos.
+### 🔹 Gráficos High‑Resolution (400 DPI)  
+Estética *ready‑to‑publish* com tema limpo e padronizado.
 
 ---
 
-## 🚀 Guia Passo a Passo: Como Executar o Script
+## ⚙️ Dependências
 
-Siga estes passos para correr a análise com os seus próprios dados:
+O script instala automaticamente:
 
-### Passo 1: Configurar os Caminhos
-Abra o script no RStudio e vá até à **Seção 1**. 
-Substitua o caminho da variável `file_path` pela localização exata do seu arquivo Excel no seu computador.
-*Lembre-se de usar barras normais (`/`) ou barras invertidas duplas (`\\`).*
+- `readxl`
+- `dplyr`
+- `tidyr`
+- `ggplot2`
+- `boot`
+- `parallel`
 
+---
 
-file_path  <- "C:/caminho/para/o/seu/arquivo.xlsx" 
-out_prefix <- "Nome_Do_Seu_Projeto" # Prefixo para os arquivos gerados
+## 📂 Estrutura Esperada do Arquivo Excel
 
+O arquivo `.xlsx` deve conter **duas abas**:
 
-### Passo 2: Ajustar o Número de Casais 
-Indique quantos casais reais foram acompanhados para recolha de dados de postura.
+1. `GVT-Aba` — população resistente  
+2. `JDR1-Sus` — população suscetível  
 
-casais_GVT <- 28 # Número de casais na população resistente
-casais_JDR <- 28 # Número de casais na população suscetível
+### Colunas obrigatórias:
 
+| id | age | stage | alive | egg | sex |
+|----|-----|--------|--------|------|------|
 
+**Regras importantes:**
 
-# Substitua pelos nomes das abas do seu ficheiro
-`dat_RR <- read_excel(file_path, sheet = "Sua_Aba_Resistente") %>% clean_data()`
-`dat_SS <- read_excel(file_path, sheet = "Sua_Aba_Suscetivel") %>% clean_data()`
+- `alive`: 1 = vivo, 0 = morto  
+- `egg`: ovos produzidos **naquele dia**  
+- `sex`: F/M apenas para adultos  
+- `id`: identificador único  
 
-### Passo 4: Executar a Análise
-Selecione todo o código (Ctrl + A) e execute (Ctrl + Enter). O script processará os dados e mostrará o progresso do Bootstrap (de 10% em 10%) na consola do R.
+---
 
-## 📊 Resultados Gerados
-Os resultados serão guardados automaticamente na sua pasta de trabalho (getwd()):
+## 🚀 Como Executar o Script
 
-## 📂 Tabelas (.csv)
-comparison.csv: Resumo dos parâmetros demográficos com IC 95%.
+### 1. Defina o caminho do arquivo e o prefixo dos outputs
 
-`lt_table.csv, _Sxj.csv, _Vxj.csv, _exj.csv, _lxsex.csv: Tabelas detalhadas de cada parâmetro.`
+```r
+file_path  <- "C:/Users/.../data.xlsx"
+out_prefix <- "Tuta_absoluta_Results"
 
-## 🖼️ Gráficos (.png)
-`Sxj_Paineis.png: Sobrevivência por idade e estágio biológico.`
+--- 
 
-`lx_sex_Melhorado.png: Sobrevivência geral e por sexo.`
+### 📊 Outputs Gerados
+Todos os arquivos são salvos automaticamente na pasta do projeto.
 
-`mx.png, _Vxj.png, _exj.png: Curvas de fecundidade, valor reprodutivo e expectativa de vida (Eixo X: 0-50 dias).`
+📁 Tabelas (.csv)
+*_comparison_ICs.csv
 
-Params_Boxplot.png: Distribuição das estimativas do Bootstrap.
+*_perm_test.csv
 
-## 📚 Referências Científicas
-Chi, H., & Liu, H. (1985). Two new methods for the study of insect population ecology. Bulletin of the Institute of Zoology, Academia Sinica, 24(2), 225-240.
+*_lt_table.csv
 
-Chi, H. (1988). Life-table analysis incorporating both sexes and variable development rates among individuals. Environmental Entomology, 17(1), 26-34.
+*_Sxj.csv, *_Vxj.csv, *_exj.csv, *_lxsex.csv
+
+*_pf_por_idade.csv
+
+### 🖼️ Gráficos (.png)
+*_Sxj_Paineis.png
+
+*_lx_sex.png
+
+*_pf_por_idade.png
+
+*_mx.png
+
+*_Vxj.png
+
+*_exj.png
+
+*_Params_Boxplot.png
+
+*_PermTest.png
+
+### 🔄 Fluxograma da Análise
+flowchart TD
+
+A[Importação do Excel] --> B[Limpeza e Validação dos Dados]
+B --> C[Cálculo da Tabela de Vida<br>Age‑Stage, Two‑Sex]
+C --> D[Estimativas Pontuais<br>R0, rm, λ, T, DT]
+D --> E[Bootstrap Paralelo<br>5000 iterações]
+E --> F[Intervalos de Confiança<br>Percentil + BCa]
+F --> G[Teste de Permutação<br>GVT vs JDR]
+G --> H[Exportação de Tabelas]
+G --> I[Geração de Gráficos High‑Res]
+H --> J[Resultados Finais]
+I --> J
+
+### 📚 Como Citar Este Repositório
+Quintela, V. (2026). Age‑Stage, Two‑Sex Life Table Analysis in R:
+A pipeline for demographic evaluation and fitness cost estimation in
+Phthorimaea absoluta. GitHub repository.
+https://github.com/quintelav/Age-Stage-Two-Sex-LifeTable-R
+
+### 📚 Referências Científicas
+Chi, H., & Liu, H. (1985). Two new methods for the study of insect population ecology. Bulletin of the Institute of Zoology, Academia Sinica, 24(2), 225–240.
+
+Chi, H. (1988). Life‑table analysis incorporating both sexes and variable development rates among individuals. Environmental Entomology, 17(1), 26–34.
