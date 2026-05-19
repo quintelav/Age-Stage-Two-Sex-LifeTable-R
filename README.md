@@ -74,13 +74,12 @@ file_path  <- "C:/caminho/para/o/seu/arquivo.xlsx"
 out_prefix <- "Nome_Do_Seu_Projeto" # Prefixo para os arquivos gerados
 
 
-### Passo 2: Ajustar o Número de Casais (Correção de Fecundidade)
-Indique quantos casais reais foram acompanhados para recolha de dados de postura. Este valor corrige a taxa $m_x$ em relação à coorte inicial.
+### Passo 2: Ajustar o Número de Casais 
+Indique quantos casais reais foram acompanhados para recolha de dados de postura.
 
 casais_GVT <- 28 # Número de casais na população resistente
 casais_JDR <- 28 # Número de casais na população suscetível
-Passo 3: Ajustar os Nomes das Abas do Excel
-Na Seção 2, certifique-se de que o script lê os nomes exatos das planilhas (sheets) do seu ficheiro Excel.
+
 
 
 # Substitua pelos nomes das abas do seu ficheiro
