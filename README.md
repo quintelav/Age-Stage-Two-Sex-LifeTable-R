@@ -1,4 +1,4 @@
-# 🐛 Age‑Stage, Two‑Sex Life Table (Chi & Liu)  
+# 🐛 Age‑Stage, Two‑Sex Life Table   
 ### Análise Demográfica e Custo de Adaptação (Fitness Cost) em *Phthorimaea absoluta*
 
 ![R](https://img.shields.io/badge/R-4.3.0-276DC3?style=for-the-badge&logo=r&logoColor=white)

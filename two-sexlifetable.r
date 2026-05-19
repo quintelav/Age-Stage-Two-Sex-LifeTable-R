@@ -448,8 +448,8 @@ p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
   labs(x = "Age (days)",
-       y = expression(p[f](x) ~ "(proporção de fêmeas vivas)"),
-       caption = "Linha tracejada = 0.5 (premissa do modelo anterior)") +
+       y = expression(p[f](x) ~ "(proportion of living females)")
+       caption = "Dashed line = 0.5 (assumption of the previous model)") +
   theme_clean_axes
 
 ggsave(paste0(out_prefix, "_pf_por_idade.png"),
@@ -549,7 +549,7 @@ p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
   scale_fill_manual(values = strain_colors) +
   facet_wrap(~Metric, scales = "free_y", nrow = 1, labeller = label_parsed) +
   labs(x = NULL, y = "Estimated Value",
-       caption = "Caixa = distribuição bootstrap (percentil 2.5–97.5%); segmento = IC BCa 95%; losango = estimativa pontual") +
+       caption = "Box = bootstrap distribution (2.5–97.5 percentile); segment = 95% BCa CI; diamond = point estimate"+
   theme_clean_axes +
   theme(
     legend.position = "none",
@@ -590,9 +590,7 @@ p_perm <- ggplot(perm_plot_df, aes(x = Metric, y = D_obs)) +
   scale_x_discrete(labels = label_parsed(perm_plot_df$Metric)) +
   labs(x = NULL,
        y = expression(D == hat(theta)[GVT] - hat(theta)[JDR]),
-       caption = "Segmento = IC 95% da diferença (bootstrap); ponto = diferença observada\nH0: GVT = JDR | p-valor bicaudal por permutação bootstrap") +
-  theme_clean_axes +
-  theme(plot.caption = element_text(size = 10, color = "gray40"))
+caption = "Segment = 95% CI of the difference (bootstrap); point = observed difference\nH0: GVT = JDR | two-tailed p-value from bootstrap permutation test"  theme(plot.caption = element_text(size = 10, color = "gray40"))
 
 ggsave(paste0(out_prefix, "_PermTest.png"),
        plot = p_perm, dpi = 400, width = 10, height = 5, bg = "white")
@@ -604,7 +602,7 @@ cat("\n=========================================================================
 cat("   RESULTADOS FINAIS - AGE-STAGE, TWO-SEX LIFE TABLE (Chi & Liu)            \n")
 cat("==========================================================================\n\n")
 
-cat("--- Estimativas pontuais e ICs (Percentil e BCa 95%) ---\n\n")
+cat("--- Point Estimates and Confidence Intervals (Percentile and 95% BCa) ---\n\n")
 tabela_ic <- comp_df %>%
   mutate(across(where(is.numeric), ~round(.x, 4))) %>%
   rename(
@@ -622,7 +620,7 @@ tabela_ic <- comp_df %>%
   )
 print(as.data.frame(tabela_ic), row.names = FALSE)
 
-cat("\n--- Teste de permutação bootstrap: GVT vs JDR ---\n\n")
+cat("\n--- Bootstrap Permutation Test: GVT vs JDR ---\n\n")
 tabela_perm <- perm_results %>%
   mutate(across(where(is.numeric), ~round(.x, 4))) %>%
   rename(
@@ -637,4 +635,4 @@ tabela_perm <- perm_results %>%
   )
 print(as.data.frame(tabela_perm), row.names = FALSE)
 
-cat("\nProcessamento concluído. Outputs salvos em alta resolução.\n")
+cat("\nProcessing completed. High-resolution outputs saved.\n")
