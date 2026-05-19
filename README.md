@@ -81,9 +81,9 @@ O arquivo `.xlsx` deve conter **duas abas**:
 
 ### 1. Defina o caminho do arquivo e o prefixo dos outputs
 
-```r
-file_path  <- "C:/Users/.../data.xlsx"
-out_prefix <- "Tuta_absoluta_Results"
+
+- `file_path  <- "C:/Users/.../data.xlsx"`
+- `out_prefix <- "Tuta_absoluta_Results"`
 
 --- 
 
