@@ -1,0 +1,809 @@
+# ==============================================================================
+# Age-Stage, Two-Sex Life Table Analysis
+# Revised version: statistical corrections + figures in English
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Packages and General Settings
+# ------------------------------------------------------------------------------
+
+pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "boot", "purrr")
+
+for (p in pkgs) {
+  if (!require(p, character.only = TRUE)) install.packages(p)
+}
+
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+file_path  <- "C:/Users/quint/OneDrive/doutorado/Tese/CAP 4/análise de dados/data.xlsx"
+out_prefix <- "Tuta_absoluta_Results_revised"
+
+B_reps    <- 1000
+B_perm    <- 1000
+seed_main <- 123
+
+casais_GVT <- 28
+casais_JDR <- 28
+
+set.seed(seed_main)
+
+# ------------------------------------------------------------------------------
+# 2. Data Cleaning and Validation
+# ------------------------------------------------------------------------------
+
+clean_data <- function(df) {
+  expected_cols <- c("id", "age", "alive", "egg", "sex", "stage")
+
+  df_lower <- dplyr::rename_all(df, tolower)
+
+  missing_cols <- setdiff(expected_cols, names(df_lower))
+  if (length(missing_cols) > 0) {
+    stop("Missing columns in the spreadsheet: ", paste(missing_cols, collapse = ", "))
+  }
+
+  df_clean <- df_lower %>%
+    mutate(
+      id    = as.character(id),
+      age   = as.numeric(age),
+      alive = as.numeric(alive),
+      egg   = as.numeric(gsub(",", ".", trimws(as.character(egg)))),
+      egg   = replace_na(egg, 0),
+      sex   = tolower(trimws(as.character(sex))),
+      stage = tolower(trimws(as.character(stage)))
+    ) %>%
+    filter(!is.na(age), !is.na(id))
+
+  if (any(df_clean$egg < 0, na.rm = TRUE)) {
+    warning("Negative egg counts detected. Please check the raw data.")
+  }
+
+  invalid_sex <- setdiff(unique(df_clean$sex), c("f", "m", "", NA))
+  if (length(invalid_sex) > 0) {
+    warning("Unexpected sex labels detected: ", paste(invalid_sex, collapse = ", "))
+  }
+
+  duplicate_id_age <- df_clean %>%
+    count(id, age) %>%
+    filter(n > 1)
+
+  if (nrow(duplicate_id_age) > 0) {
+    warning(
+      "Duplicated id-age records detected. The script will aggregate by id-age-stage, ",
+      "but the raw data should be checked."
+    )
+  }
+
+  df_clean
+}
+
+dat_GVT <- read_excel(file_path, sheet = "GVT-Aba")  %>% clean_data()
+dat_JDR <- read_excel(file_path, sheet = "JDR1-Sus") %>% clean_data()
+
+n0_GVT <- length(unique(dat_GVT$id))
+n0_JDR <- length(unique(dat_JDR$id))
+
+cat("\n[INFO] Initial N0 GVT:", n0_GVT, "| Monitored pairs:", casais_GVT)
+cat("\n[INFO] Initial N0 JDR:", n0_JDR, "| Monitored pairs:", casais_JDR, "\n")
+
+# ------------------------------------------------------------------------------
+# 3. Life Table Functions
+# ------------------------------------------------------------------------------
+
+build_lifetable <- function(df, n0_real) {
+  df_age_id <- df %>%
+    group_by(age, id) %>%
+    summarise(
+      alive_id = max(alive > 0, na.rm = TRUE),
+      sex_id   = dplyr::first(na.omit(sex)),
+      egg_id   = sum(egg, na.rm = TRUE),
+      .groups  = "drop"
+    )
+
+  lt <- df_age_id %>%
+    group_by(age) %>%
+    summarise(
+      alive_total   = sum(alive_id, na.rm = TRUE),
+      females_alive = sum(alive_id & sex_id == "f", na.rm = TRUE),
+      males_alive   = sum(alive_id & sex_id == "m", na.rm = TRUE),
+      eggs_total    = sum(egg_id, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      lx   = alive_total / n0_real,
+      pf_x = ifelse(alive_total > 0, females_alive / alive_total, NA_real_),
+
+      # mx remains fecundity per living female, useful for plotting.
+      mx = ifelse(females_alive > 0, eggs_total / females_alive, 0),
+
+      # Correct contribution to the Euler-Lotka equation:
+      # lxmx must be total offspring at age x divided by the initial cohort size.
+      # This avoids multiplying total survival by female-specific fecundity.
+      lxmx = eggs_total / n0_real
+    )
+
+  lt
+}
+
+calc_params <- function(lt) {
+  R0 <- sum(lt$lxmx, na.rm = TRUE)
+
+  if (is.na(R0) || R0 <= 0) {
+    return(data.frame(R0 = R0, rm = NA_real_, lambda = NA_real_,
+                      T = NA_real_, DT = NA_real_))
+  }
+
+  r_root <- function(r) {
+    sum(exp(-r * lt$age) * lt$lxmx, na.rm = TRUE) - 1
+  }
+
+  rm_val <- tryCatch(
+    uniroot(r_root, interval = c(-1, 2), extendInt = "yes")$root,
+    error = function(e) NA_real_
+  )
+
+  data.frame(
+    R0     = R0,
+    rm     = rm_val,
+    lambda = ifelse(is.na(rm_val), NA_real_, exp(rm_val)),
+    T      = ifelse(is.na(rm_val) || rm_val == 0 || R0 <= 0,
+                    NA_real_, log(R0) / rm_val),
+    DT     = ifelse(is.na(rm_val) || rm_val <= 0,
+                    NA_real_, log(2) / rm_val)
+  )
+}
+
+calc_vx <- function(lt, rm_val) {
+  ages <- lt$age
+
+  if (is.na(rm_val)) {
+    return(data.frame(Age = ages, Vx = NA_real_))
+  }
+
+  term_v <- exp(-rm_val * ages) * lt$lxmx
+  cum_term <- rev(cumsum(rev(term_v)))
+
+  Vx <- ifelse(
+    is.na(lt$lx) | lt$lx <= 0,
+    NA_real_,
+    (exp(rm_val * ages) / lt$lx) * cum_term
+  )
+
+  data.frame(Age = ages, Vx = Vx)
+}
+
+calc_sxj <- function(df, n0_real) {
+  df %>%
+    group_by(age, stage, id) %>%
+    summarise(alive_id = max(alive > 0, na.rm = TRUE), .groups = "drop") %>%
+    group_by(age, stage) %>%
+    summarise(Sxj = sum(alive_id, na.rm = TRUE) / n0_real, .groups = "drop") %>%
+    rename(Age = age)
+}
+
+calc_exj_approx <- function(Sxj_base) {
+  # Descriptive approximation based on the area under each stage-specific Sxj curve.
+  # Full age-stage exj requires complete transition structure.
+  Sxj_base %>%
+    group_by(stage) %>%
+    arrange(Age, .by_group = TRUE) %>%
+    mutate(exj_approx = ifelse(Sxj > 0, rev(cumsum(rev(Sxj))) / Sxj, NA_real_)) %>%
+    ungroup()
+}
+
+calc_lx_sex <- function(df, n0_real) {
+  df %>%
+    filter(sex %in% c("f", "m")) %>%
+    group_by(age, sex, id) %>%
+    summarise(alive_id = max(alive > 0, na.rm = TRUE), .groups = "drop") %>%
+    group_by(age, sex) %>%
+    summarise(lx = sum(alive_id, na.rm = TRUE) / n0_real, .groups = "drop") %>%
+    rename(Age = age, Sex = sex) %>%
+    mutate(
+      Sex = case_when(
+        Sex == "f" ~ "Female",
+        Sex == "m" ~ "Male",
+        TRUE ~ "Unknown"
+      )
+    )
+}
+
+compute_two_sex_logic <- function(df, n0_real) {
+  lt     <- build_lifetable(df, n0_real)
+  params <- calc_params(lt)
+  vx     <- calc_vx(lt, params$rm)
+  sxj    <- calc_sxj(df, n0_real)
+
+  list(
+    params = params,
+    lt     = lt %>% rename(Age = age),
+    Vx     = vx,
+    Sxj    = sxj,
+    exj    = calc_exj_approx(sxj),
+    lx_sex = calc_lx_sex(df, n0_real)
+  )
+}
+
+# ------------------------------------------------------------------------------
+# 4. Bootstrap by Individual
+# ------------------------------------------------------------------------------
+
+run_boot_parallel <- function(df, n0_original, reps) {
+  dat_list <- split(df, df$id)
+  ids      <- names(dat_list)
+  workers  <- max(1L, parallel::detectCores() - 1L)
+
+  cl <- parallel::makeCluster(workers, type = "PSOCK")
+  on.exit(parallel::stopCluster(cl), add = TRUE)
+
+  parallel::clusterExport(
+    cl,
+    varlist = c(
+      "dat_list", "ids", "n0_original",
+      "compute_two_sex_logic", "build_lifetable", "calc_params",
+      "calc_vx", "calc_sxj", "calc_exj_approx", "calc_lx_sex"
+    ),
+    envir = environment()
+  )
+
+  parallel::clusterEvalQ(cl, {
+    library(dplyr)
+    library(tidyr)
+  })
+
+  cat("\nStarting bootstrap with", workers, "cores. Total iterations:", reps, "\n")
+
+  n_batches <- 10
+  reps_per_batch <- floor(reps / n_batches)
+  remaining_reps <- reps - reps_per_batch * n_batches
+
+  batch_sizes <- rep(reps_per_batch, n_batches)
+  if (remaining_reps > 0) batch_sizes[n_batches] <- batch_sizes[n_batches] + remaining_reps
+
+  results <- vector("list", n_batches)
+
+  for (batch in seq_len(n_batches)) {
+    seeds <- sample.int(.Machine$integer.max, batch_sizes[batch])
+
+    results[[batch]] <- dplyr::bind_rows(
+      parallel::parLapply(cl, seq_len(batch_sizes[batch]), function(i) {
+        set.seed(seeds[i])
+        samp <- sample(ids, n0_original, replace = TRUE)
+        boot_df <- dplyr::bind_rows(dat_list[samp])
+        compute_two_sex_logic(boot_df, n0_real = n0_original)$params
+      })
+    )
+
+    cat(sprintf(">>> Bootstrap progress: %d%%\n", round(batch / n_batches * 100)))
+  }
+
+  dplyr::bind_rows(results)
+}
+
+boot_GVT <- run_boot_parallel(dat_GVT, n0_GVT, B_reps)
+boot_JDR <- run_boot_parallel(dat_JDR, n0_JDR, B_reps)
+
+# ------------------------------------------------------------------------------
+# 5. Point Estimates
+# ------------------------------------------------------------------------------
+
+res_GVT <- compute_two_sex_logic(dat_GVT, n0_real = n0_GVT)
+res_JDR <- compute_two_sex_logic(dat_JDR, n0_real = n0_JDR)
+
+# ------------------------------------------------------------------------------
+# 6. Percentile confidence intervals only - no BCa
+# ------------------------------------------------------------------------------
+
+get_percentile_ci <- function(boot_df, real_params) {
+  param_names <- names(real_params)
+
+  purrr::map_dfr(param_names, function(pm) {
+    boot_vals <- boot_df[[pm]]
+    boot_vals <- boot_vals[!is.na(boot_vals)]
+
+    data.frame(
+      Metric   = pm,
+      Point    = as.numeric(real_params[[pm]]),
+      Perc_LCL = quantile(boot_vals, 0.025, na.rm = TRUE),
+      Perc_UCL = quantile(boot_vals, 0.975, na.rm = TRUE)
+    )
+  })
+}
+
+ic_GVT <- get_percentile_ci(boot_GVT, res_GVT$params)
+ic_JDR <- get_percentile_ci(boot_JDR, res_JDR$params)
+
+comparison_ci <- dplyr::left_join(
+  ic_JDR,
+  ic_GVT,
+  by = "Metric",
+  suffix = c("_JDR", "_GVT")
+)
+
+print(comparison_ci)
+
+# ------------------------------------------------------------------------------
+# 7. Real permutation test under H0: GVT = JDR - parallel version
+# ------------------------------------------------------------------------------
+
+perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
+  df_gvt2 <- df_gvt %>% mutate(uid = paste0("GVT__", id))
+  df_jdr2 <- df_jdr %>% mutate(uid = paste0("JDR__", id))
+
+  all_df <- bind_rows(df_gvt2, df_jdr2)
+  dat_by_uid <- split(all_df, all_df$uid)
+  all_uids <- names(dat_by_uid)
+
+  n_gvt <- length(unique(df_gvt2$uid))
+  n_jdr <- length(unique(df_jdr2$uid))
+
+  real_gvt <- compute_two_sex_logic(df_gvt, n_gvt)$params
+  real_jdr <- compute_two_sex_logic(df_jdr, n_jdr)$params
+
+  param_names <- names(real_gvt)
+
+  D_obs <- purrr::map_dbl(param_names, function(pm) {
+    as.numeric(real_gvt[[pm]]) - as.numeric(real_jdr[[pm]])
+  })
+  names(D_obs) <- param_names
+
+  workers <- max(1L, parallel::detectCores() - 1L)
+
+  cl <- parallel::makeCluster(workers, type = "PSOCK")
+  on.exit(parallel::stopCluster(cl), add = TRUE)
+
+  parallel::clusterExport(
+    cl,
+    varlist = c(
+      "dat_by_uid", "all_uids", "n_gvt", "n_jdr", "param_names",
+      "compute_two_sex_logic", "build_lifetable", "calc_params",
+      "calc_vx", "calc_sxj", "calc_exj_approx", "calc_lx_sex"
+    ),
+    envir = environment()
+  )
+
+  parallel::clusterEvalQ(cl, {
+    library(dplyr)
+    library(tidyr)
+    library(purrr)
+  })
+
+  cat(
+    "\nStarting parallel real permutation test with",
+    workers, "cores. Total:", reps, "\n"
+  )
+
+  n_batches <- 10
+  reps_per_batch <- floor(reps / n_batches)
+  remaining <- reps - reps_per_batch * n_batches
+
+  batch_sizes <- rep(reps_per_batch, n_batches)
+  batch_sizes[n_batches] <- batch_sizes[n_batches] + remaining
+
+  results <- vector("list", n_batches)
+
+  for (batch in seq_len(n_batches)) {
+    seeds <- sample.int(.Machine$integer.max, batch_sizes[batch])
+
+    results[[batch]] <- parallel::parLapply(
+      cl,
+      seq_len(batch_sizes[batch]),
+      function(i) {
+        set.seed(seeds[i])
+
+        perm_gvt_uids <- sample(all_uids, n_gvt, replace = FALSE)
+        perm_jdr_uids <- setdiff(all_uids, perm_gvt_uids)
+
+        perm_gvt_df <- dplyr::bind_rows(dat_by_uid[perm_gvt_uids])
+        perm_jdr_df <- dplyr::bind_rows(dat_by_uid[perm_jdr_uids])
+
+        perm_gvt_df$id <- perm_gvt_df$uid
+        perm_jdr_df$id <- perm_jdr_df$uid
+
+        perm_gvt_params <- compute_two_sex_logic(perm_gvt_df, n_gvt)$params
+        perm_jdr_params <- compute_two_sex_logic(perm_jdr_df, n_jdr)$params
+
+        D <- purrr::map_dbl(param_names, function(pm) {
+          as.numeric(perm_gvt_params[[pm]]) -
+            as.numeric(perm_jdr_params[[pm]])
+        })
+
+        names(D) <- param_names
+        as.data.frame(as.list(D))
+      }
+    )
+
+    cat(sprintf(">>> Permutation progress: %d%%\n", round(batch / n_batches * 100)))
+  }
+
+  D_perm_df <- dplyr::bind_rows(unlist(results, recursive = FALSE))
+
+  purrr::map_dfr(param_names, function(pm) {
+    vals <- D_perm_df[[pm]]
+    vals <- vals[!is.na(vals)]
+
+    p_val <- mean(abs(vals) >= abs(D_obs[pm]), na.rm = TRUE)
+
+    data.frame(
+      Metric      = pm,
+      D_obs       = D_obs[pm],
+      D_null_mean = mean(vals, na.rm = TRUE),
+      D_LCL_95    = quantile(vals, 0.025, na.rm = TRUE),
+      D_UCL_95    = quantile(vals, 0.975, na.rm = TRUE),
+      p_value     = p_val,
+      sig_005     = ifelse(p_val < 0.05, "Yes", "No"),
+      sig_001     = ifelse(p_val < 0.01, "Yes", "No")
+    )
+  })
+}
+
+perm_results <- perm_test_real_parallel(dat_GVT, dat_JDR, B_perm)
+
+print(perm_results)
+# ------------------------------------------------------------------------------
+# 8. Export Tables
+# ------------------------------------------------------------------------------
+
+save_csv <- function(df, suffix) {
+  write.csv(df, paste0(out_prefix, "_", suffix, ".csv"), row.names = FALSE)
+  cat("[INFO] Exported:", paste0(out_prefix, "_", suffix, ".csv\n"))
+}
+
+Sxj_all <- bind_rows(
+  res_JDR$Sxj %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$Sxj %>% mutate(Strain = "GVT-Aba")
+)
+
+Vx_all <- bind_rows(
+  res_JDR$Vx %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$Vx %>% mutate(Strain = "GVT-Aba")
+)
+
+exj_all <- bind_rows(
+  res_JDR$exj %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$exj %>% mutate(Strain = "GVT-Aba")
+)
+
+lxsex_all <- bind_rows(
+  res_JDR$lx_sex %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$lx_sex %>% mutate(Strain = "GVT-Aba")
+)
+
+lt_all <- bind_rows(
+  res_JDR$lt %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$lt %>% mutate(Strain = "GVT-Aba")
+)
+
+pf_audit <- bind_rows(
+  res_JDR$lt %>% select(Age, pf_x) %>% mutate(Strain = "JDR1-Sus"),
+  res_GVT$lt %>% select(Age, pf_x) %>% mutate(Strain = "GVT-Aba")
+)
+
+save_csv(comparison_ci, "confidence_intervals")
+save_csv(perm_results, "permutation_test")
+save_csv(Sxj_all, "Sxj")
+save_csv(Vx_all, "Vx")
+save_csv(exj_all, "exj_approx")
+save_csv(lxsex_all, "lx_by_sex")
+save_csv(lt_all, "life_table")
+save_csv(pf_audit, "pf_by_age")
+
+# ------------------------------------------------------------------------------
+# 9. Figures in English
+# ------------------------------------------------------------------------------
+
+theme_clean_axes <- theme_classic(base_size = 14) +
+  theme(
+    axis.line        = element_line(color = "black", linewidth = 0.5),
+    axis.ticks       = element_line(color = "black"),
+    axis.text        = element_text(color = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(fill = "white", color = NA),
+    strip.background = element_blank(),
+    strip.text       = element_text(face = "bold"),
+    plot.caption     = element_text(size = 10, color = "gray40")
+  )
+
+strain_colors <- c("JDR1-Sus" = "#1b3a4b", "GVT-Aba" = "#800000")
+
+Sxj_all <- Sxj_all %>%
+  mutate(
+    Stage = case_when(
+      grepl("egg|ovo", tolower(stage)) ~ "Egg",
+      grepl("l1|1", tolower(stage)) ~ "L1",
+      grepl("l2|2", tolower(stage)) ~ "L2",
+      grepl("l3|3", tolower(stage)) ~ "L3",
+      grepl("l4|4", tolower(stage)) ~ "L4",
+      grepl("pupa", tolower(stage)) ~ "Pupa",
+      grepl("adult", tolower(stage)) ~ "Adult",
+      TRUE ~ NA_character_
+    ),
+    Stage = factor(Stage, levels = c("Egg", "L1", "L2", "L3", "L4", "Pupa", "Adult"))
+  )
+
+stage_colors <- c(
+  "Egg" = "#1B9E77",
+  "L1" = "#D95F02",
+  "L2" = "#7570B3",
+  "L3" = "#E7298A",
+  "L4" = "#66A61E",
+  "Pupa" = "#E6AB02",
+  "Adult" = "#E31A1C"
+)
+
+p_sxj <- ggplot(Sxj_all %>% filter(!is.na(Stage)),
+                aes(x = Age, y = Sxj, color = Stage)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~Strain) +
+  scale_color_manual(values = stage_colors, name = "Stage") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
+  labs(x = "Age (days)", y = expression(S[xj])) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_Sxj_panels.png"),
+       plot = p_sxj, dpi = 400, width = 12, height = 5, bg = "white")
+
+df_pop <- lt_all %>%
+  select(Strain, Age, lx) %>%
+  mutate(Group = ifelse(Strain == "JDR1-Sus",
+                        "JDR1-Sus population",
+                        "GVT-Aba population"))
+
+df_sex <- lxsex_all %>%
+  filter(Sex != "Unknown") %>%
+  select(Strain, Age, lx, Sex) %>%
+  rename(Group = Sex)
+
+df_plot <- bind_rows(df_pop, df_sex)
+
+group_colors <- c(
+  "JDR1-Sus population" = "#1b3a4b",
+  "GVT-Aba population" = "#800000",
+  "Female" = "#333333",
+  "Male" = "#888888"
+)
+
+group_lines <- c(
+  "JDR1-Sus population" = "solid",
+  "GVT-Aba population" = "solid",
+  "Female" = "dashed",
+  "Male" = "dotted"
+)
+
+p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)) +
+  geom_step(linewidth = 1.0, direction = "hv") +
+  facet_wrap(~Strain) +
+  scale_color_manual(values = group_colors, name = "Group") +
+  scale_linetype_manual(values = group_lines, name = "Group") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Age (days)", y = expression(l[x])) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_lx_by_sex.png"),
+       plot = p_lxsex, dpi = 400, width = 11, height = 5, bg = "white")
+
+p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
+  geom_line(linewidth = 1.1) +
+  geom_hline(yintercept = 0.5, linetype = "dashed",
+             color = "gray50", linewidth = 0.7) +
+  scale_color_manual(values = strain_colors, name = "Strain") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
+  labs(
+    x = "Age (days)",
+    y = expression(p[f](x) ~ "(proportion of living females)"),
+    caption = "Dashed line = 0.5, the fixed sex-ratio assumption used in the previous model."
+  ) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_pf_by_age.png"),
+       plot = p_pfx, dpi = 400, width = 8, height = 5, bg = "white")
+
+p_mx <- ggplot(lt_all, aes(x = Age, y = mx, color = Strain, linetype = Strain)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = strain_colors, name = "Strain") +
+  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed"),
+                        name = "Strain") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  labs(x = "Age (days)", y = expression(m[x] ~ "(eggs/female/day)")) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_mx.png"),
+       plot = p_mx, dpi = 400, width = 8, height = 5, bg = "white")
+
+p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
+               aes(x = Age, y = Vx, color = Strain)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = strain_colors, name = "Strain") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  labs(x = "Age (days)", y = expression(V[x])) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_Vx.png"),
+       plot = p_Vx, dpi = 400, width = 8, height = 5, bg = "white")
+
+p_exj <- ggplot(exj_all %>% filter(!is.na(exj_approx)),
+                aes(x = Age, y = exj_approx, color = Strain)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = strain_colors, name = "Strain") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  labs(
+    x = "Age (days)",
+    y = expression(e[xj] ~ "(days)"),
+    caption = "Stage-specific life expectancy shown as a descriptive approximation."
+  ) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_exj_approx.png"),
+       plot = p_exj, dpi = 400, width = 8, height = 5, bg = "white")
+
+boot_df_long <- bind_rows(
+  boot_JDR %>% mutate(Strain = "JDR1-Sus"),
+  boot_GVT %>% mutate(Strain = "GVT-Aba")
+) %>%
+  pivot_longer(
+    cols = c("R0", "rm", "lambda", "T", "DT"),
+    names_to = "Metric",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Metric = case_when(
+      Metric == "R0"     ~ "R[0]",
+      Metric == "rm"     ~ "r[m]",
+      Metric == "lambda" ~ "lambda",
+      Metric == "T"      ~ "T",
+      Metric == "DT"     ~ "DT"
+    ),
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT"))
+  )
+
+boot_df_plot <- boot_df_long %>%
+  group_by(Metric, Strain) %>%
+  filter(
+    Value >= quantile(Value, 0.025, na.rm = TRUE),
+    Value <= quantile(Value, 0.975, na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+ic_long <- bind_rows(
+  ic_JDR %>% mutate(Strain = "JDR1-Sus"),
+  ic_GVT %>% mutate(Strain = "GVT-Aba")
+) %>%
+  mutate(
+    Metric = case_when(
+      Metric == "R0"     ~ "R[0]",
+      Metric == "rm"     ~ "r[m]",
+      Metric == "lambda" ~ "lambda",
+      Metric == "T"      ~ "T",
+      Metric == "DT"     ~ "DT"
+    ),
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT"))
+  )
+
+p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 1.2, outlier.shape = 21,
+               color = "black", width = 0.45, linewidth = 0.6) +
+  geom_errorbar(
+    data = ic_long,
+    aes(x = Strain, ymin = Perc_LCL, ymax = Perc_UCL),
+    inherit.aes = FALSE,
+    width = 0.2,
+    linewidth = 0.9,
+    color = "black"
+  ) +
+  geom_point(
+    data = ic_long,
+    aes(x = Strain, y = Point),
+    inherit.aes = FALSE,
+    shape = 23,
+    size = 2.5,
+    fill = "white",
+    color = "black"
+  ) +
+  scale_fill_manual(values = strain_colors) +
+  facet_wrap(~Metric, scales = "free_y", nrow = 1, labeller = label_parsed) +
+  labs(
+    x = NULL,
+    y = "Estimated value",
+    caption = "Box = bootstrap distribution truncated to the 2.5-97.5 percentile range; segment = 95% percentile CI; diamond = point estimate."
+  ) +
+  theme_clean_axes +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(face = "bold", size = 13),
+    panel.spacing = unit(1.2, "lines")
+  )
+
+ggsave(paste0(out_prefix, "_parameters_boxplot.png"),
+       plot = p_boxplot, dpi = 400, width = 13, height = 6, bg = "white")
+
+perm_plot_df <- perm_results %>%
+  mutate(
+    Metric = case_when(
+      Metric == "R0"     ~ "R[0]",
+      Metric == "rm"     ~ "r[m]",
+      Metric == "lambda" ~ "lambda",
+      Metric == "T"      ~ "T",
+      Metric == "DT"     ~ "DT"
+    ),
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
+    sig_label = case_when(
+      p_value < 0.001 ~ "p < 0.001",
+      p_value < 0.01  ~ "p < 0.01",
+      p_value < 0.05  ~ "p < 0.05",
+      TRUE ~ paste0("p = ", round(p_value, 3))
+    )
+  )
+
+p_perm <- ggplot(perm_plot_df, aes(x = Metric, y = D_obs)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  geom_errorbar(
+    aes(ymin = D_LCL_95, ymax = D_UCL_95),
+    width = 0.2,
+    linewidth = 0.9,
+    color = "#1b3a4b"
+  ) +
+  geom_point(size = 3.5, shape = 21, fill = "#800000", color = "black") +
+  geom_text(
+    aes(label = sig_label, y = D_UCL_95),
+    vjust = -0.8,
+    size = 3.5,
+    color = "gray30"
+  ) +
+  scale_x_discrete(labels = label_parsed) +
+  labs(
+    x = NULL,
+    y = expression(D == hat(theta)[GVT] - hat(theta)[JDR]),
+    caption = "Segment = 95% null interval from label permutation; point = observed difference. H0: GVT = JDR."
+  ) +
+  theme_clean_axes
+
+ggsave(paste0(out_prefix, "_permutation_test.png"),
+       plot = p_perm, dpi = 400, width = 10, height = 5, bg = "white")
+
+# ------------------------------------------------------------------------------
+# 10. Console Output
+# ------------------------------------------------------------------------------
+
+cat("\n==========================================================================\n")
+cat("   FINAL RESULTS - AGE-STAGE, TWO-SEX LIFE TABLE                          \n")
+cat("==========================================================================\n\n")
+
+cat("--- Point Estimates and Confidence Intervals ---\n\n")
+
+table_ci <- comparison_ci %>%
+  mutate(across(where(is.numeric), ~round(.x, 4))) %>%
+  rename(
+    Parameter  = Metric,
+    Est_JDR    = Point_JDR,
+    Perc_L_JDR = Perc_LCL_JDR,
+    Perc_U_JDR = Perc_UCL_JDR,
+    Est_GVT    = Point_GVT,
+    Perc_L_GVT = Perc_LCL_GVT,
+    Perc_U_GVT = Perc_UCL_GVT
+  )
+
+print(as.data.frame(table_ci), row.names = FALSE)
+
+cat("\n--- Real Permutation Test: GVT vs JDR ---\n\n")
+
+table_perm <- perm_results %>%
+  mutate(across(where(is.numeric), ~round(.x, 4))) %>%
+  rename(
+    Parameter   = Metric,
+    D_observed  = D_obs,
+    D_null_mean = D_null_mean,
+    CI_L95      = D_LCL_95,
+    CI_U95      = D_UCL_95,
+    p_value     = p_value,
+    `p<0.05`    = sig_005,
+    `p<0.01`    = sig_001
+  )
+
+print(as.data.frame(table_perm), row.names = FALSE)
+
+cat("\nProcessing completed. Revised tables and high-resolution figures saved.\n")
+```
+
