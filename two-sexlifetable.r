@@ -18,8 +18,8 @@ invisible(lapply(pkgs, library, character.only = TRUE))
 file_path  <- "C:/Users/quint/OneDrive/doutorado/Tese/CAP 4/análise de dados/data.xlsx"
 out_prefix <- "Tuta_absoluta_Results_revised"
 
-B_reps    <- 1000
-B_perm    <- 1000
+B_reps    <- 100
+B_perm    <- 100
 seed_main <- 123
 
 casais_GVT <- 28
@@ -290,7 +290,7 @@ res_GVT <- compute_two_sex_logic(dat_GVT, n0_real = n0_GVT)
 res_JDR <- compute_two_sex_logic(dat_JDR, n0_real = n0_JDR)
 
 # ------------------------------------------------------------------------------
-# 6. Percentile confidence intervals only - no BCa
+# 6. Percentile confidence intervals only
 # ------------------------------------------------------------------------------
 
 get_percentile_ci <- function(boot_df, real_params) {
@@ -534,7 +534,7 @@ stage_colors <- c(
 p_sxj <- ggplot(Sxj_all %>% filter(!is.na(Stage)),
                 aes(x = Age, y = Sxj, color = Stage)) +
   geom_line(linewidth = 1.2) +
-  facet_wrap(~Strain) +
+  facet_wrap(~Strain, scales = "free", axes = "all", axis.labels = "all") +
   scale_color_manual(values = stage_colors, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
@@ -573,7 +573,7 @@ group_lines <- c(
 
 p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)) +
   geom_step(linewidth = 1.0, direction = "hv") +
-  facet_wrap(~Strain) +
+  facet_wrap(~Strain, scales = "free") +
   scale_color_manual(values = group_colors, name = "Group") +
   scale_linetype_manual(values = group_lines, name = "Group") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
@@ -805,5 +805,4 @@ table_perm <- perm_results %>%
 print(as.data.frame(table_perm), row.names = FALSE)
 
 cat("\nProcessing completed. Revised tables and high-resolution figures saved.\n")
-```
-
+``` 
