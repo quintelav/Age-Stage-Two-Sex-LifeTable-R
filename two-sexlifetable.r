@@ -504,6 +504,8 @@ theme_clean_axes <- theme_classic(base_size = 14) +
     plot.caption     = element_text(size = 10, color = "gray40")
   )
 
+minor_y_ticks <- guides(y = guide_axis(minor.ticks = TRUE))
+
 strain_colors <- c("JDR1-Sus" = "#1b3a4b", "GVT-Aba" = "#800000")
 
 Sxj_all <- Sxj_all %>%
@@ -534,12 +536,13 @@ stage_colors <- c(
 p_sxj <- ggplot(Sxj_all %>% filter(!is.na(Stage)),
                 aes(x = Age, y = Sxj, color = Stage)) +
   geom_line(linewidth = 1.2) +
-  facet_wrap(~Strain, scales = "free", axes = "all", axis.labels = "all") +
+  facet_wrap(~Strain, scales = "free") +
   scale_color_manual(values = stage_colors, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
   labs(x = "Age (days)", y = expression(S[xj])) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_Sxj_panels.png"),
        plot = p_sxj, dpi = 400, width = 12, height = 5, bg = "white")
@@ -579,7 +582,8 @@ p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
   labs(x = "Age (days)", y = expression(l[x])) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_lx_by_sex.png"),
        plot = p_lxsex, dpi = 400, width = 11, height = 5, bg = "white")
@@ -596,7 +600,8 @@ p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
     y = expression(p[f](x) ~ "(proportion of living females)"),
     caption = "Dashed line = 0.5, the fixed sex-ratio assumption used in the previous model."
   ) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_pf_by_age.png"),
        plot = p_pfx, dpi = 400, width = 8, height = 5, bg = "white")
@@ -608,7 +613,8 @@ p_mx <- ggplot(lt_all, aes(x = Age, y = mx, color = Strain, linetype = Strain)) 
                         name = "Strain") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   labs(x = "Age (days)", y = expression(m[x] ~ "(eggs/female/day)")) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_mx.png"),
        plot = p_mx, dpi = 400, width = 8, height = 5, bg = "white")
@@ -619,7 +625,8 @@ p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
   scale_color_manual(values = strain_colors, name = "Strain") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   labs(x = "Age (days)", y = expression(V[x])) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_Vx.png"),
        plot = p_Vx, dpi = 400, width = 8, height = 5, bg = "white")
@@ -634,7 +641,8 @@ p_exj <- ggplot(exj_all %>% filter(!is.na(exj_approx)),
     y = expression(e[xj] ~ "(days)"),
     caption = "Stage-specific life expectancy shown as a descriptive approximation."
   ) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_exj_approx.png"),
        plot = p_exj, dpi = 400, width = 8, height = 5, bg = "white")
@@ -710,6 +718,7 @@ p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
     caption = "Box = bootstrap distribution truncated to the 2.5-97.5 percentile range; segment = 95% percentile CI; diamond = point estimate."
   ) +
   theme_clean_axes +
+  minor_y_ticks +
   theme(
     legend.position = "none",
     axis.text.x = element_text(face = "bold", size = 13),
@@ -758,7 +767,8 @@ p_perm <- ggplot(perm_plot_df, aes(x = Metric, y = D_obs)) +
     y = expression(D == hat(theta)[GVT] - hat(theta)[JDR]),
     caption = "Segment = 95% null interval from label permutation; point = observed difference. H0: GVT = JDR."
   ) +
-  theme_clean_axes
+  theme_clean_axes +
+  minor_y_ticks
 
 ggsave(paste0(out_prefix, "_permutation_test.png"),
        plot = p_perm, dpi = 400, width = 10, height = 5, bg = "white")
@@ -790,7 +800,7 @@ print(as.data.frame(table_ci), row.names = FALSE)
 cat("\n--- Real Permutation Test: GVT vs JDR ---\n\n")
 
 table_perm <- perm_results %>%
-  mutate(across(where(is.numeric), ~round(.x, 4))) %>%
+  mutate(across(where(is.numeric), ~round(.x, 5))) %>%
   rename(
     Parameter   = Metric,
     D_observed  = D_obs,
