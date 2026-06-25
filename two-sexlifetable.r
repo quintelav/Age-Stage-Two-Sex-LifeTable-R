@@ -533,17 +533,38 @@ stage_colors <- c(
   "Adult" = "#E31A1C"
 )
 
+stage_shapes <- c(
+  "Egg" = 16,
+  "L1" = 17,
+  "L2" = 15,
+  "L3" = 25,
+  "L4" = 18,
+  "Pupa" = 23,
+  "Adult" = 21
+)
+
 p_sxj <- ggplot(Sxj_all %>% filter(!is.na(Stage)),
-                aes(x = Age, y = Sxj, color = Stage)) +
-  geom_line(linewidth = 1.2) +
+                aes(x = Age, y = Sxj, color = Stage, shape = Stage)) +
+  geom_line(linewidth = 0.5) +
+  geom_point(size = 2.6, stroke = 0.7, fill = "white") +
+  geom_text(
+    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, Sxj = 0, label = "Age (days)"),
+    aes(x = Age, y = Sxj, label = label),
+    inherit.aes = FALSE,
+    vjust = 5.8,
+    size = 5,
+    color = "black"
+  ) +
   facet_wrap(~Strain, scales = "free") +
   scale_color_manual(values = stage_colors, name = "Stage") +
+  scale_shape_manual(values = stage_shapes, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
-  labs(x = "Age (days)", y = expression(S[xj])) +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = expression(S[xj])) +
   theme_clean_axes +
-  minor_y_ticks
-
+  minor_y_ticks +
+  theme(plot.margin = margin(5.5, 5.5, 55, 5.5))
 ggsave(paste0(out_prefix, "_Sxj_panels.png"),
        plot = p_sxj, dpi = 400, width = 12, height = 5, bg = "white")
 
@@ -575,23 +596,32 @@ group_lines <- c(
 )
 
 p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)) +
-  geom_step(linewidth = 1.0, direction = "hv") +
+  geom_step(linewidth = 0.5, direction = "hv") +
+  geom_text(
+    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, lx = 0, label = "Age (days)"),
+    aes(x = Age, y = lx, label = label),
+    inherit.aes = FALSE,
+    vjust = 5.8,
+    size = 5,
+    color = "black"
+  ) +
   facet_wrap(~Strain, scales = "free") +
   scale_color_manual(values = group_colors, name = "Group") +
   scale_linetype_manual(values = group_lines, name = "Group") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
-  labs(x = "Age (days)", y = expression(l[x])) +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = expression(l[x])) +
   theme_clean_axes +
-  minor_y_ticks
-
+  minor_y_ticks +
+  theme(plot.margin = margin(5.5, 5.5, 55, 5.5))
 ggsave(paste0(out_prefix, "_lx_by_sex.png"),
        plot = p_lxsex, dpi = 400, width = 11, height = 5, bg = "white")
 
 p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
-  geom_line(linewidth = 1.1) +
+  geom_line(linewidth = 0.5) +
   geom_hline(yintercept = 0.5, linetype = "dashed",
-             color = "gray50", linewidth = 0.7) +
+             color = "gray50", linewidth = 0.5) +
   scale_color_manual(values = strain_colors, name = "Strain") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
@@ -607,7 +637,7 @@ ggsave(paste0(out_prefix, "_pf_by_age.png"),
        plot = p_pfx, dpi = 400, width = 8, height = 5, bg = "white")
 
 p_mx <- ggplot(lt_all, aes(x = Age, y = mx, color = Strain, linetype = Strain)) +
-  geom_line(linewidth = 1.2) +
+  geom_line(linewidth = 0.5) +
   scale_color_manual(values = strain_colors, name = "Strain") +
   scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed"),
                         name = "Strain") +
@@ -621,7 +651,7 @@ ggsave(paste0(out_prefix, "_mx.png"),
 
 p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
                aes(x = Age, y = Vx, color = Strain)) +
-  geom_line(linewidth = 1.2) +
+  geom_line(linewidth = 0.5) +
   scale_color_manual(values = strain_colors, name = "Strain") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   labs(x = "Age (days)", y = expression(V[x])) +
@@ -631,22 +661,51 @@ p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
 ggsave(paste0(out_prefix, "_Vx.png"),
        plot = p_Vx, dpi = 400, width = 8, height = 5, bg = "white")
 
-p_exj <- ggplot(exj_all %>% filter(!is.na(exj_approx)),
-                aes(x = Age, y = exj_approx, color = Strain)) +
-  geom_line(linewidth = 1.2) +
-  scale_color_manual(values = strain_colors, name = "Strain") +
+exj_plot <- exj_all %>%
+  filter(!is.na(exj_approx)) %>%
+  mutate(
+    Stage = case_when(
+      grepl("egg|ovo", tolower(stage)) ~ "Egg",
+      grepl("l1|1", tolower(stage)) ~ "L1",
+      grepl("l2|2", tolower(stage)) ~ "L2",
+      grepl("l3|3", tolower(stage)) ~ "L3",
+      grepl("l4|4", tolower(stage)) ~ "L4",
+      grepl("pupa", tolower(stage)) ~ "Pupa",
+      grepl("adult", tolower(stage)) ~ "Adult",
+      TRUE ~ NA_character_
+    ),
+    Stage = factor(Stage, levels = c("Egg", "L1", "L2", "L3", "L4", "Pupa", "Adult"))
+  ) %>%
+  filter(!is.na(Stage))
+
+p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = Stage)) +
+  geom_segment(aes(xend = Age, y = 0, yend = exj_approx), linewidth = 0.35, alpha = 0.55) +
+  geom_line(aes(group = Stage), linewidth = 0.5, alpha = 0.75) +
+  geom_point(size = 2.6, stroke = 0.7, fill = "white") +
+  geom_text(
+    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, exj_approx = 0, label = "Age (days)"),
+    aes(x = Age, y = exj_approx, label = label),
+    inherit.aes = FALSE,
+    vjust = 5.8,
+    size = 5,
+    color = "black"
+  ) +
+  facet_wrap(~Strain, scales = "free") +
+  scale_color_manual(values = stage_colors, name = "Stage") +
+  scale_shape_manual(values = stage_shapes, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  scale_y_continuous(breaks = seq(0, 30, 5), limits = c(0, 30)) +
+  coord_cartesian(clip = "off") +
   labs(
-    x = "Age (days)",
-    y = expression(e[xj] ~ "(days)"),
+    x = NULL,
+    y = expression("Life expectancy" ~ (e[xj])),
     caption = "Stage-specific life expectancy shown as a descriptive approximation."
   ) +
   theme_clean_axes +
-  minor_y_ticks
-
+  minor_y_ticks +
+  theme(plot.margin = margin(5.5, 5.5, 55, 5.5))
 ggsave(paste0(out_prefix, "_exj_approx.png"),
-       plot = p_exj, dpi = 400, width = 8, height = 5, bg = "white")
-
+       plot = p_exj, dpi = 400, width = 12, height = 5, bg = "white")
 boot_df_long <- bind_rows(
   boot_JDR %>% mutate(Strain = "JDR1-Sus"),
   boot_GVT %>% mutate(Strain = "GVT-Aba")
@@ -800,7 +859,7 @@ print(as.data.frame(table_ci), row.names = FALSE)
 cat("\n--- Real Permutation Test: GVT vs JDR ---\n\n")
 
 table_perm <- perm_results %>%
-  mutate(across(where(is.numeric), ~round(.x, 5))) %>%
+  mutate(across(where(is.numeric), ~sprintf("%.5f", .x))) %>%
   rename(
     Parameter   = Metric,
     D_observed  = D_obs,
