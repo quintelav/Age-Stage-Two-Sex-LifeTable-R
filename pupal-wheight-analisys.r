@@ -76,4 +76,29 @@ print(pairwise.wilcox.test(
   exact = FALSE
 ))
 
+# 5. GRÁFICO EXPLORATÓRIO -------------------------------------------------
+cores_sexo <- c("F" = "#333333", "M" = "#888888")
+
+p_boxplot <- ggplot(dados, aes(x = pop, y = pupal_weight, fill = sex)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA, color = "black", linewidth = 0.6) +
+  geom_jitter(
+    aes(color = sex),
+    position    = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+    alpha       = 0.5,
+    size        = 1.8,
+    show.legend = FALSE
+  ) +
+  scale_fill_manual(values = cores_sexo, labels = c("Fêmea", "Macho")) +
+  scale_color_manual(values = cores_sexo) +
+  scale_x_discrete(drop = TRUE) +
+  labs(x = "População / Cruzamento", y = "Peso pupal (mg)", fill = "Sexo:") +
+  theme_classic(base_size = 14) +
+  theme(
+    axis.line       = element_line(color = "black", linewidth = 0.5),
+    strip.text      = element_text(face = "bold"),
+    legend.position = "top"
+  )
+
+ggsave("boxplot_peso_pupal_4pop.png", plot = p_boxplot, width = 9, height = 5.5, dpi = 400)
+
 cat("\nAnálise executada com sucesso!\n")
