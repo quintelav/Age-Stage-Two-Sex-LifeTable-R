@@ -8,14 +8,24 @@
 # ------------------------------------------------------------------------------
 
 pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "boot", "purrr")
+options(timeout = 1800)
 
 for (p in pkgs) {
-  if (!require(p, character.only = TRUE)) install.packages(p)
+  if (!require(p, character.only = TRUE)) {
+    install.packages(p, repos = "https://cloud.r-project.org")
+  }
 }
 
 invisible(lapply(pkgs, library, character.only = TRUE))
 
-file_path  <- "C:/Users/quint/OneDrive/doutorado/Tese/CAP 4/análise de dados/data.xlsx"
+cat("[INFO] Working directory (outputs are saved here):", normalizePath(getwd()), "\n")
+
+# Set LIFETABLE_XLSX to the workbook path, or place data.xlsx in the project folder.
+file_path  <- Sys.getenv("LIFETABLE_XLSX", unset = file.path(getwd(), "data.xlsx"))
+if (!file.exists(file_path)) {
+  stop("Excel workbook not found: ", file_path,
+       "\nSet LIFETABLE_XLSX or place data.xlsx in the current project folder.")
+}
 out_prefix <- "Tuta_absoluta_Results_revised"
 
 B_reps    <- 100
@@ -76,14 +86,49 @@ clean_data <- function(df) {
   df_clean
 }
 
-dat_GVT <- read_excel(file_path, sheet = "GVT-Aba")  %>% clean_data()
-dat_JDR <- read_excel(file_path, sheet = "JDR1-Sus") %>% clean_data()
+strain_order <- c("JDR1-Sus", "GVT-Aba", "F1", "F1'")
+
+sheet_names <- c(
+  "JDR1-Sus" = "JDR1-Sus", "GVT-Aba" = "GVT-Aba",
+  "F1" = "F1", "F1'" = "F1I"
+)
+dat_pop <- purrr::map(sheet_names, ~read_excel(file_path, sheet = .x) %>% clean_data())
+names(dat_pop) <- names(sheet_names)
+
+# Initial sex composition by genotype (individuals are counted once, using
+# their first recorded sex label). Sex ratio is reported as males:females.
+sex_summary <- purrr::imap_dfr(dat_pop, function(df, genotype) {
+  individuals <- df %>%
+    group_by(id) %>%
+    summarise(sex = dplyr::first(na.omit(sex)), .groups = "drop")
+  n_males <- sum(individuals$sex == "m", na.rm = TRUE)
+  n_females <- sum(individuals$sex == "f", na.rm = TRUE)
+  data.frame(
+    Genotype = factor(genotype, levels = strain_order),
+    N = nrow(individuals),
+    Males = n_males,
+    Females = n_females,
+    Mean_males_per_individual = n_males / nrow(individuals),
+    Mean_females_per_individual = n_females / nrow(individuals),
+    Sex_ratio_male_female = ifelse(n_females > 0, n_males / n_females, NA_real_)
+  )
+})
+cat("\n[INFO] Initial sex composition and sex ratio (M:F) by genotype:\n")
+print(sex_summary)
+
+dat_GVT <- dat_pop[["GVT-Aba"]]
+dat_JDR <- dat_pop[["JDR1-Sus"]]
+dat_F1 <- dat_pop[["F1"]]
+dat_F1p <- dat_pop[["F1'"]]
 
 n0_GVT <- length(unique(dat_GVT$id))
 n0_JDR <- length(unique(dat_JDR$id))
+n0_F1 <- length(unique(dat_F1$id))
+n0_F1p <- length(unique(dat_F1p$id))
 
 cat("\n[INFO] Initial N0 GVT:", n0_GVT, "| Monitored pairs:", casais_GVT)
 cat("\n[INFO] Initial N0 JDR:", n0_JDR, "| Monitored pairs:", casais_JDR, "\n")
+cat("[INFO] Initial N0 F1:", n0_F1, "| Initial N0 F1':", n0_F1p, "\n")
 
 # ------------------------------------------------------------------------------
 # 3. Life Table Functions
@@ -281,6 +326,8 @@ run_boot_parallel <- function(df, n0_original, reps) {
 
 boot_GVT <- run_boot_parallel(dat_GVT, n0_GVT, B_reps)
 boot_JDR <- run_boot_parallel(dat_JDR, n0_JDR, B_reps)
+boot_F1 <- run_boot_parallel(dat_F1, n0_F1, B_reps)
+boot_F1p <- run_boot_parallel(dat_F1p, n0_F1p, B_reps)
 
 # ------------------------------------------------------------------------------
 # 5. Point Estimates
@@ -288,6 +335,8 @@ boot_JDR <- run_boot_parallel(dat_JDR, n0_JDR, B_reps)
 
 res_GVT <- compute_two_sex_logic(dat_GVT, n0_real = n0_GVT)
 res_JDR <- compute_two_sex_logic(dat_JDR, n0_real = n0_JDR)
+res_F1 <- compute_two_sex_logic(dat_F1, n0_real = n0_F1)
+res_F1p <- compute_two_sex_logic(dat_F1p, n0_real = n0_F1p)
 
 # ------------------------------------------------------------------------------
 # 6. Percentile confidence intervals only
@@ -311,6 +360,14 @@ get_percentile_ci <- function(boot_df, real_params) {
 
 ic_GVT <- get_percentile_ci(boot_GVT, res_GVT$params)
 ic_JDR <- get_percentile_ci(boot_JDR, res_JDR$params)
+ic_F1 <- get_percentile_ci(boot_F1, res_F1$params)
+ic_F1p <- get_percentile_ci(boot_F1p, res_F1p$params)
+all_genotype_ci <- bind_rows(
+  ic_JDR %>% mutate(Genotype = "JDR1-Sus"),
+  ic_GVT %>% mutate(Genotype = "GVT-Aba"),
+  ic_F1 %>% mutate(Genotype = "F1"),
+  ic_F1p %>% mutate(Genotype = "F1'")
+)
 
 comparison_ci <- dplyr::left_join(
   ic_JDR,
@@ -450,35 +507,48 @@ save_csv <- function(df, suffix) {
 
 Sxj_all <- bind_rows(
   res_JDR$Sxj %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$Sxj %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$Sxj %>% mutate(Strain = "GVT-Aba"),
+  res_F1$Sxj %>% mutate(Strain = "F1"),
+  res_F1p$Sxj %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 Vx_all <- bind_rows(
   res_JDR$Vx %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$Vx %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$Vx %>% mutate(Strain = "GVT-Aba"),
+  res_F1$Vx %>% mutate(Strain = "F1"),
+  res_F1p$Vx %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 exj_all <- bind_rows(
   res_JDR$exj %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$exj %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$exj %>% mutate(Strain = "GVT-Aba"),
+  res_F1$exj %>% mutate(Strain = "F1"),
+  res_F1p$exj %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 lxsex_all <- bind_rows(
   res_JDR$lx_sex %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$lx_sex %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$lx_sex %>% mutate(Strain = "GVT-Aba"),
+  res_F1$lx_sex %>% mutate(Strain = "F1"),
+  res_F1p$lx_sex %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 lt_all <- bind_rows(
   res_JDR$lt %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$lt %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$lt %>% mutate(Strain = "GVT-Aba"),
+  res_F1$lt %>% mutate(Strain = "F1"),
+  res_F1p$lt %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 pf_audit <- bind_rows(
   res_JDR$lt %>% select(Age, pf_x) %>% mutate(Strain = "JDR1-Sus"),
-  res_GVT$lt %>% select(Age, pf_x) %>% mutate(Strain = "GVT-Aba")
-)
+  res_GVT$lt %>% select(Age, pf_x) %>% mutate(Strain = "GVT-Aba"),
+  res_F1$lt %>% select(Age, pf_x) %>% mutate(Strain = "F1"),
+  res_F1p$lt %>% select(Age, pf_x) %>% mutate(Strain = "F1'")
+) %>% mutate(Strain = factor(Strain, levels = strain_order))
 
 save_csv(comparison_ci, "confidence_intervals")
+save_csv(all_genotype_ci, "confidence_intervals_by_genotype")
 save_csv(perm_results, "permutation_test")
 save_csv(Sxj_all, "Sxj")
 save_csv(Vx_all, "Vx")
@@ -486,6 +556,7 @@ save_csv(exj_all, "exj_approx")
 save_csv(lxsex_all, "lx_by_sex")
 save_csv(lt_all, "life_table")
 save_csv(pf_audit, "pf_by_age")
+save_csv(sex_summary, "sex_composition_by_genotype")
 
 # ------------------------------------------------------------------------------
 # 9. Figures in English
@@ -506,7 +577,8 @@ theme_clean_axes <- theme_classic(base_size = 14) +
 
 minor_y_ticks <- guides(y = guide_axis(minor.ticks = TRUE))
 
-strain_colors <- c("JDR1-Sus" = "#1b3a4b", "GVT-Aba" = "#800000")
+strain_colors <- c("JDR1-Sus" = "#1b3a4b", "GVT-Aba" = "#800000",
+                   "F1" = "#238b45", "F1'" = "#756bb1")
 
 Sxj_all <- Sxj_all %>%
   mutate(
@@ -543,19 +615,25 @@ stage_shapes <- c(
   "Adult" = 21
 )
 
-p_sxj <- ggplot(Sxj_all %>% filter(!is.na(Stage)),
+p_sxj <- ggplot(Sxj_all %>%
+                  filter(!is.na(Stage)) %>%
+                  mutate(Strain = factor(as.character(Strain), levels = strain_order)),
                 aes(x = Age, y = Sxj, color = Stage, shape = Stage)) +
   geom_line(linewidth = 0.5) +
   geom_point(size = 2.6, stroke = 0.7, fill = "white") +
   geom_text(
-    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, Sxj = 0, label = "Age (days)"),
+    data = data.frame(
+      Strain = factor(c("JDR1-Sus", "GVT-Aba"), levels = strain_order),
+      Age = 25, Sxj = 0, label = "Age (days)"
+    ),
     aes(x = Age, y = Sxj, label = label),
     inherit.aes = FALSE,
     vjust = 5.8,
     size = 5,
     color = "black"
   ) +
-  facet_wrap(~Strain, scales = "free") +
+  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
+             as.table = TRUE, dir = "h") +
   scale_color_manual(values = stage_colors, name = "Stage") +
   scale_shape_manual(values = stage_shapes, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
@@ -570,20 +648,22 @@ ggsave(paste0(out_prefix, "_Sxj_panels.png"),
 
 df_pop <- lt_all %>%
   select(Strain, Age, lx) %>%
-  mutate(Group = ifelse(Strain == "JDR1-Sus",
-                        "JDR1-Sus population",
-                        "GVT-Aba population"))
+  mutate(Group = factor(paste(Strain, "population"),
+                        levels = paste(strain_order, "population")))
 
 df_sex <- lxsex_all %>%
   filter(Sex != "Unknown") %>%
   select(Strain, Age, lx, Sex) %>%
   rename(Group = Sex)
 
-df_plot <- bind_rows(df_pop, df_sex)
+df_plot <- bind_rows(df_pop, df_sex) %>%
+  mutate(Strain = factor(as.character(Strain), levels = strain_order))
 
 group_colors <- c(
   "JDR1-Sus population" = "#1b3a4b",
   "GVT-Aba population" = "#800000",
+  "F1 population" = "#238b45",
+  "F1' population" = "#756bb1",
   "Female" = "#333333",
   "Male" = "#888888"
 )
@@ -591,6 +671,8 @@ group_colors <- c(
 group_lines <- c(
   "JDR1-Sus population" = "solid",
   "GVT-Aba population" = "solid",
+  "F1 population" = "solid",
+  "F1' population" = "solid",
   "Female" = "dashed",
   "Male" = "dotted"
 )
@@ -598,14 +680,18 @@ group_lines <- c(
 p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)) +
   geom_step(linewidth = 0.5, direction = "hv") +
   geom_text(
-    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, lx = 0, label = "Age (days)"),
+    data = data.frame(
+      Strain = factor(c("JDR1-Sus", "GVT-Aba"), levels = strain_order),
+      Age = 25, lx = 0, label = "Age (days)"
+    ),
     aes(x = Age, y = lx, label = label),
     inherit.aes = FALSE,
     vjust = 5.8,
     size = 5,
     color = "black"
   ) +
-  facet_wrap(~Strain, scales = "free") +
+  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
+             as.table = TRUE, dir = "h") +
   scale_color_manual(values = group_colors, name = "Group") +
   scale_linetype_manual(values = group_lines, name = "Group") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
@@ -639,7 +725,8 @@ ggsave(paste0(out_prefix, "_pf_by_age.png"),
 p_mx <- ggplot(lt_all, aes(x = Age, y = mx, color = Strain, linetype = Strain)) +
   geom_line(linewidth = 0.5) +
   scale_color_manual(values = strain_colors, name = "Strain") +
-  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed"),
+  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed",
+                                   "F1" = "dotdash", "F1'" = "longdash"),
                         name = "Strain") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   labs(x = "Age (days)", y = expression(m[x] ~ "(eggs/female/day)")) +
@@ -664,6 +751,7 @@ ggsave(paste0(out_prefix, "_Vx.png"),
 exj_plot <- exj_all %>%
   filter(!is.na(exj_approx)) %>%
   mutate(
+    Strain = factor(as.character(Strain), levels = strain_order),
     Stage = case_when(
       grepl("egg|ovo", tolower(stage)) ~ "Egg",
       grepl("l1|1", tolower(stage)) ~ "L1",
@@ -683,14 +771,18 @@ p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = St
   geom_line(aes(group = Stage), linewidth = 0.5, alpha = 0.75) +
   geom_point(size = 2.6, stroke = 0.7, fill = "white") +
   geom_text(
-    data = data.frame(Strain = c("GVT-Aba", "JDR1-Sus"), Age = 25, exj_approx = 0, label = "Age (days)"),
+    data = data.frame(
+      Strain = factor(c("JDR1-Sus", "GVT-Aba"), levels = strain_order),
+      Age = 25, exj_approx = 0, label = "Age (days)"
+    ),
     aes(x = Age, y = exj_approx, label = label),
     inherit.aes = FALSE,
     vjust = 5.8,
     size = 5,
     color = "black"
   ) +
-  facet_wrap(~Strain, scales = "free") +
+  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
+             as.table = TRUE, dir = "h") +
   scale_color_manual(values = stage_colors, name = "Stage") +
   scale_shape_manual(values = stage_shapes, name = "Stage") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
@@ -704,11 +796,15 @@ p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = St
   theme_clean_axes +
   minor_y_ticks +
   theme(plot.margin = margin(5.5, 5.5, 55, 5.5))
+exj_panel_order <- ggplot_build(p_exj)$layout$layout$Strain
+cat("[INFO] exj figure panel order:", paste(exj_panel_order, collapse = " | "), "\n")
 ggsave(paste0(out_prefix, "_exj_approx.png"),
        plot = p_exj, dpi = 400, width = 12, height = 5, bg = "white")
 boot_df_long <- bind_rows(
   boot_JDR %>% mutate(Strain = "JDR1-Sus"),
-  boot_GVT %>% mutate(Strain = "GVT-Aba")
+  boot_GVT %>% mutate(Strain = "GVT-Aba"),
+  boot_F1 %>% mutate(Strain = "F1"),
+  boot_F1p %>% mutate(Strain = "F1'")
 ) %>%
   pivot_longer(
     cols = c("R0", "rm", "lambda", "T", "DT"),
@@ -723,7 +819,8 @@ boot_df_long <- bind_rows(
       Metric == "T"      ~ "T",
       Metric == "DT"     ~ "DT"
     ),
-    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT"))
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
+    Strain = factor(Strain, levels = strain_order)
   )
 
 boot_df_plot <- boot_df_long %>%
@@ -736,7 +833,9 @@ boot_df_plot <- boot_df_long %>%
 
 ic_long <- bind_rows(
   ic_JDR %>% mutate(Strain = "JDR1-Sus"),
-  ic_GVT %>% mutate(Strain = "GVT-Aba")
+  ic_GVT %>% mutate(Strain = "GVT-Aba"),
+  ic_F1 %>% mutate(Strain = "F1"),
+  ic_F1p %>% mutate(Strain = "F1'")
 ) %>%
   mutate(
     Metric = case_when(
@@ -746,7 +845,8 @@ ic_long <- bind_rows(
       Metric == "T"      ~ "T",
       Metric == "DT"     ~ "DT"
     ),
-    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT"))
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
+    Strain = factor(Strain, levels = strain_order)
   )
 
 p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
@@ -874,4 +974,3 @@ table_perm <- perm_results %>%
 print(as.data.frame(table_perm), row.names = FALSE)
 
 cat("\nProcessing completed. Revised tables and high-resolution figures saved.\n")
-``` 
