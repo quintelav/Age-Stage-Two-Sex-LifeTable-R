@@ -6,6 +6,17 @@
 # ------------------------------------------------------------------------------
 # 1. Packages and General Settings
 # ------------------------------------------------------------------------------
+# Adiciona a biblioteca do usuário ao caminho do R
+user_lib <- path.expand("~/.R/library")
+if (!dir.exists(user_lib)) dir.create(user_lib, recursive = TRUE)
+.libPaths(c(user_lib, .libPaths()))
+
+# Instala o readxl na biblioteca de usuário se necessário
+if (!requireNamespace("readxl", quietly = TRUE)) {
+  install.packages("readxl", lib = user_lib, repos = "https://cloud.r-project.org")
+}
+
+library(readxl)
 
 pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "boot", "purrr")
 options(timeout = 1800)
@@ -24,16 +35,18 @@ cat("[INFO] Working directory (outputs are saved here):", normalizePath(getwd())
 file_path  <- Sys.getenv("LIFETABLE_XLSX", unset = file.path(getwd(), "data.xlsx"))
 if (!file.exists(file_path)) {
   stop("Excel workbook not found: ", file_path,
-       "\nSet LIFETABLE_XLSX or place data.xlsx in the current project folder.")
+       "\nSet LIFETABLE_XLSX or place data_limpa.xlsx in the current project folder.")
 }
 out_prefix <- "Tuta_absoluta_Results_revised"
 
-B_reps    <- 100
-B_perm    <- 100
+B_reps    <- 100000
+B_perm    <- 100000
 seed_main <- 123
 
-casais_GVT <- 28
-casais_JDR <- 28
+casais_GVT <- 21
+casais_JDR <- 25
+casais_F1 <- 15
+casais_F1p <- 15
 
 set.seed(seed_main)
 
@@ -72,18 +85,175 @@ clean_data <- function(df) {
     warning("Unexpected sex labels detected: ", paste(invalid_sex, collapse = ", "))
   }
 
-  duplicate_id_age <- df_clean %>%
-    count(id, age) %>%
-    filter(n > 1)
+  df_clean
+}
 
-  if (nrow(duplicate_id_age) > 0) {
-    warning(
-      "Duplicated id-age records detected. The script will aggregate by id-age-stage, ",
-      "but the raw data should be checked."
+# Audit the workbook as imported, before clean_data filters or converts rows.
+# Findings are reported only; this function does not alter the analysis data.
+audit_original_data <- function(df, genotype) {
+  expected_cols <- c("id", "age", "alive", "egg", "sex", "stage")
+  df_lower <- dplyr::rename_all(df, tolower)
+  missing_cols <- setdiff(expected_cols, names(df_lower))
+  if (length(missing_cols) > 0) {
+    stop("Missing columns in the ", genotype, " spreadsheet: ",
+         paste(missing_cols, collapse = ", "))
+  }
+
+  raw_sex <- tolower(trimws(as.character(df_lower$sex)))
+  sex_norm <- raw_sex
+  sex_norm[is.na(sex_norm) | sex_norm %in% c("", "na", "n/a", "null")] <- NA_character_
+
+  rows <- tibble::tibble(
+    ExcelRow = seq_len(nrow(df_lower)) + 1L,
+    ID = trimws(as.character(df_lower$id)),
+    Age = suppressWarnings(as.numeric(df_lower$age)),
+    Alive = suppressWarnings(as.numeric(df_lower$alive)),
+    Egg = suppressWarnings(as.numeric(gsub(",", ".", trimws(as.character(df_lower$egg))))),
+    SexRaw = raw_sex,
+    Sex = sex_norm,
+    Stage = tolower(trimws(as.character(df_lower$stage)))
+  )
+
+  empty_audit <- tibble::tibble(
+    Genotype = character(), ExcelRow = character(), ID = character(),
+    Age = numeric(), Issue = character(), Details = character()
+  )
+
+  issue_rows <- function(mask, issue, details) {
+    mask[is.na(mask)] <- FALSE
+    idx <- which(mask)
+    if (length(idx) == 0) return(empty_audit)
+    detail_values <- if (length(details) == nrow(rows)) {
+      details[idx]
+    } else {
+      rep_len(details, length(idx))
+    }
+    tibble::tibble(
+      Genotype = genotype,
+      ExcelRow = as.character(rows$ExcelRow[idx]),
+      ID = rows$ID[idx],
+      Age = rows$Age[idx],
+      Issue = issue,
+      Details = detail_values
     )
   }
 
-  df_clean
+  audit_parts <- list(
+    issue_rows(is.na(rows$ID) | rows$ID == "", "missing_id", "ID vazio ou ausente"),
+    issue_rows(is.na(rows$Age), "invalid_age", "Idade ausente ou não numérica"),
+    issue_rows(!is.na(rows$Age) & rows$Age < 0, "negative_age", "Idade negativa"),
+    issue_rows(is.na(rows$Alive) | !rows$Alive %in% c(0, 1),
+               "invalid_alive", "alive ausente ou diferente de 0/1"),
+    issue_rows(is.na(rows$Sex), "missing_sex", "Sexo ausente ou marcado como NA"),
+    issue_rows(!is.na(rows$Sex) & !rows$Sex %in% c("f", "m"),
+               "invalid_sex", paste0("Rótulo original: ", rows$SexRaw)),
+    issue_rows(!is.na(rows$Egg) & rows$Egg < 0, "negative_egg_count",
+               "Contagem de ovos negativa"),
+    issue_rows(is.na(rows$Stage) | rows$Stage == "", "missing_stage",
+               "Estágio ausente")
+  )
+
+  valid_id <- !is.na(rows$ID) & rows$ID != "" & !is.na(rows$Age)
+  valid_sex <- !is.na(rows$Sex) & rows$Sex %in% c("f", "m")
+
+  duplicate_groups <- rows %>%
+    filter(valid_id) %>%
+    group_by(ID, Age) %>%
+    summarise(
+      n_rows = n(),
+      n_stages = n_distinct(Stage, na.rm = TRUE),
+      n_alive_values = n_distinct(Alive, na.rm = TRUE),
+      ExcelRows = paste(ExcelRow, collapse = ","),
+      .groups = "drop"
+    ) %>%
+    filter(n_rows > 1) %>%
+    mutate(
+      Issue = "repeated_id_age",
+      Details = paste0(
+        n_rows, " linhas; ", n_stages, " estágios distintos; ",
+        n_alive_values, " valores distintos de alive"
+      ),
+      Genotype = genotype,
+      Age = as.numeric(Age),
+      ExcelRow = ExcelRows
+    ) %>%
+    select(Genotype, ExcelRow, ID, Age, Issue, Details)
+  audit_parts[[length(audit_parts) + 1L]] <- duplicate_groups
+
+  sex_changes <- rows %>%
+    filter(!is.na(ID), ID != "", valid_sex) %>%
+    distinct(ID, Sex) %>%
+    group_by(ID) %>%
+    summarise(
+      n_sexes = n(),
+      sexes = paste(sort(unique(Sex)), collapse = "/"),
+      .groups = "drop"
+    ) %>%
+    filter(n_sexes > 1) %>%
+    transmute(
+      Genotype = genotype, ExcelRow = NA_character_, ID,
+      Age = NA_real_, Issue = "sex_changes_within_id",
+      Details = paste0("Rótulos encontrados: ", sexes)
+    )
+  audit_parts[[length(audit_parts) + 1L]] <- sex_changes
+
+  first_observation <- rows %>%
+    filter(!is.na(ID), ID != "", valid_sex, !is.na(Age)) %>%
+    group_by(ID, Sex) %>%
+    summarise(
+      first_age = min(Age),
+      has_age_zero = any(Age == 0),
+      .groups = "drop"
+    ) %>%
+    filter(!has_age_zero) %>%
+    transmute(
+      Genotype = genotype, ExcelRow = NA_character_, ID,
+      Age = first_age, Issue = "no_age_zero_record",
+      Details = "Primeiro registro fora da idade 0; conferir origem da idade/coorte"
+    )
+  audit_parts[[length(audit_parts) + 1L]] <- first_observation
+
+  alive_by_age <- rows %>%
+    filter(!is.na(ID), ID != "", valid_sex, !is.na(Age)) %>%
+    group_by(ID, Sex, Age) %>%
+    summarise(
+      alive_id = case_when(
+        any(Alive == 1, na.rm = TRUE) ~ 1L,
+        any(Alive == 0, na.rm = TRUE) ~ 0L,
+        TRUE ~ NA_integer_
+      ),
+      ExcelRows = paste(ExcelRow, collapse = ","),
+      .groups = "drop"
+    ) %>%
+    arrange(ID, Sex, Age) %>%
+    group_by(ID, Sex) %>%
+    mutate(previous_alive = dplyr::lag(alive_id)) %>%
+    ungroup() %>%
+    filter(alive_id == 1L, previous_alive == 0L) %>%
+    transmute(
+      Genotype = genotype, ExcelRow = ExcelRows, ID, Age,
+      Issue = "alive_returns_after_zero",
+      Details = "ID aparece vivo após registro alive=0 em idade anterior"
+    )
+  audit_parts[[length(audit_parts) + 1L]] <- alive_by_age
+
+  age_gaps <- rows %>%
+    filter(!is.na(ID), ID != "", valid_sex, !is.na(Age)) %>%
+    distinct(ID, Sex, Age, ExcelRow) %>%
+    arrange(ID, Sex, Age) %>%
+    group_by(ID, Sex) %>%
+    mutate(gap = Age - dplyr::lag(Age)) %>%
+    ungroup() %>%
+    filter(!is.na(gap), gap > 1) %>%
+    transmute(
+      Genotype = genotype, ExcelRow = as.character(ExcelRow), ID, Age,
+      Issue = "age_gap_over_one_day",
+      Details = paste0("Intervalo de ", gap, " dias entre registros consecutivos")
+    )
+  audit_parts[[length(audit_parts) + 1L]] <- age_gaps
+
+  dplyr::bind_rows(audit_parts) %>%
+    arrange(Genotype, Issue, ID, Age)
 }
 
 strain_order <- c("JDR1-Sus", "GVT-Aba", "F1", "F1'")
@@ -92,7 +262,24 @@ sheet_names <- c(
   "JDR1-Sus" = "JDR1-Sus", "GVT-Aba" = "GVT-Aba",
   "F1" = "F1", "F1'" = "F1I"
 )
-dat_pop <- purrr::map(sheet_names, ~read_excel(file_path, sheet = .x) %>% clean_data())
+raw_pop <- purrr::map(sheet_names, ~read_excel(file_path, sheet = .x))
+data_audit <- purrr::imap_dfr(raw_pop, audit_original_data)
+audit_file <- paste0(out_prefix, "_data_audit.csv")
+write.csv(data_audit, audit_file, row.names = FALSE, na = "")
+cat("\n[INFO] Original-data audit saved to:", audit_file, "\n")
+
+if (nrow(data_audit) == 0) {
+  cat("[INFO] No audited inconsistencies found in the original workbook.\n")
+} else {
+  cat("[INFO] Audit findings by genotype and issue type:\n")
+  print(data_audit %>% count(Genotype, Issue, name = "Records"), n = Inf)
+  warning(
+    "The original workbook audit found potential data issues. Review ",
+    audit_file, " before interpreting survival curves."
+  )
+}
+
+dat_pop <- purrr::map(raw_pop, clean_data)
 names(dat_pop) <- names(sheet_names)
 
 # Initial sex composition by genotype (individuals are counted once, using
@@ -128,7 +315,8 @@ n0_F1p <- length(unique(dat_F1p$id))
 
 cat("\n[INFO] Initial N0 GVT:", n0_GVT, "| Monitored pairs:", casais_GVT)
 cat("\n[INFO] Initial N0 JDR:", n0_JDR, "| Monitored pairs:", casais_JDR, "\n")
-cat("[INFO] Initial N0 F1:", n0_F1, "| Initial N0 F1':", n0_F1p, "\n")
+cat("[INFO] Initial N0 F1:", n0_F1, "| Monitored pairs:", casais_F1,
+    "| Initial N0 F1':", n0_F1p, "| Monitored pairs:", casais_F1p, "\n")
 
 # ------------------------------------------------------------------------------
 # 3. Life Table Functions
@@ -236,12 +424,19 @@ calc_exj_approx <- function(Sxj_base) {
 }
 
 calc_lx_sex <- function(df, n0_real) {
+  n0_by_sex <- df %>%
+    filter(sex %in% c("f", "m")) %>%
+    group_by(sex) %>%
+    summarise(n0_sex = n_distinct(id), .groups = "drop")
+
   df %>%
     filter(sex %in% c("f", "m")) %>%
     group_by(age, sex, id) %>%
     summarise(alive_id = max(alive > 0, na.rm = TRUE), .groups = "drop") %>%
     group_by(age, sex) %>%
-    summarise(lx = sum(alive_id, na.rm = TRUE) / n0_real, .groups = "drop") %>%
+    summarise(n_alive = sum(alive_id, na.rm = TRUE), .groups = "drop") %>%
+    left_join(n0_by_sex, by = "sex") %>%
+    mutate(lx = n_alive / n0_sex) %>%
     rename(Age = age, Sex = sex) %>%
     mutate(
       Sex = case_when(
@@ -276,6 +471,7 @@ run_boot_parallel <- function(df, n0_original, reps) {
   dat_list <- split(df, df$id)
   ids      <- names(dat_list)
   workers  <- max(1L, parallel::detectCores() - 1L)
+  lib_paths <- .libPaths()
 
   cl <- parallel::makeCluster(workers, type = "PSOCK")
   on.exit(parallel::stopCluster(cl), add = TRUE)
@@ -284,6 +480,7 @@ run_boot_parallel <- function(df, n0_original, reps) {
     cl,
     varlist = c(
       "dat_list", "ids", "n0_original",
+      "lib_paths",
       "compute_two_sex_logic", "build_lifetable", "calc_params",
       "calc_vx", "calc_sxj", "calc_exj_approx", "calc_lx_sex"
     ),
@@ -291,6 +488,7 @@ run_boot_parallel <- function(df, n0_original, reps) {
   )
 
   parallel::clusterEvalQ(cl, {
+    .libPaths(lib_paths)
     library(dplyr)
     library(tidyr)
   })
@@ -379,31 +577,32 @@ comparison_ci <- dplyr::left_join(
 print(comparison_ci)
 
 # ------------------------------------------------------------------------------
-# 7. Real permutation test under H0: GVT = JDR - parallel version
+# 7. Pairwise real permutation tests across all genotypes - parallel version
 # ------------------------------------------------------------------------------
 
-perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
-  df_gvt2 <- df_gvt %>% mutate(uid = paste0("GVT__", id))
-  df_jdr2 <- df_jdr %>% mutate(uid = paste0("JDR__", id))
+perm_test_real_parallel <- function(df_a, df_b, group_a, group_b, reps) {
+  df_a2 <- df_a %>% mutate(uid = paste0(group_a, "__", id))
+  df_b2 <- df_b %>% mutate(uid = paste0(group_b, "__", id))
 
-  all_df <- bind_rows(df_gvt2, df_jdr2)
+  all_df <- bind_rows(df_a2, df_b2)
   dat_by_uid <- split(all_df, all_df$uid)
   all_uids <- names(dat_by_uid)
 
-  n_gvt <- length(unique(df_gvt2$uid))
-  n_jdr <- length(unique(df_jdr2$uid))
+  n_a <- length(unique(df_a2$uid))
+  n_b <- length(unique(df_b2$uid))
 
-  real_gvt <- compute_two_sex_logic(df_gvt, n_gvt)$params
-  real_jdr <- compute_two_sex_logic(df_jdr, n_jdr)$params
+  real_a <- compute_two_sex_logic(df_a, n_a)$params
+  real_b <- compute_two_sex_logic(df_b, n_b)$params
 
-  param_names <- names(real_gvt)
+  param_names <- names(real_a)
 
   D_obs <- purrr::map_dbl(param_names, function(pm) {
-    as.numeric(real_gvt[[pm]]) - as.numeric(real_jdr[[pm]])
+    as.numeric(real_a[[pm]]) - as.numeric(real_b[[pm]])
   })
   names(D_obs) <- param_names
 
   workers <- max(1L, parallel::detectCores() - 1L)
+  lib_paths <- .libPaths()
 
   cl <- parallel::makeCluster(workers, type = "PSOCK")
   on.exit(parallel::stopCluster(cl), add = TRUE)
@@ -411,7 +610,8 @@ perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
   parallel::clusterExport(
     cl,
     varlist = c(
-      "dat_by_uid", "all_uids", "n_gvt", "n_jdr", "param_names",
+      "dat_by_uid", "all_uids", "n_a", "n_b", "param_names",
+      "lib_paths",
       "compute_two_sex_logic", "build_lifetable", "calc_params",
       "calc_vx", "calc_sxj", "calc_exj_approx", "calc_lx_sex"
     ),
@@ -419,6 +619,7 @@ perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
   )
 
   parallel::clusterEvalQ(cl, {
+    .libPaths(lib_paths)
     library(dplyr)
     library(tidyr)
     library(purrr)
@@ -447,21 +648,21 @@ perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
       function(i) {
         set.seed(seeds[i])
 
-        perm_gvt_uids <- sample(all_uids, n_gvt, replace = FALSE)
-        perm_jdr_uids <- setdiff(all_uids, perm_gvt_uids)
+        perm_a_uids <- sample(all_uids, n_a, replace = FALSE)
+        perm_b_uids <- setdiff(all_uids, perm_a_uids)
 
-        perm_gvt_df <- dplyr::bind_rows(dat_by_uid[perm_gvt_uids])
-        perm_jdr_df <- dplyr::bind_rows(dat_by_uid[perm_jdr_uids])
+        perm_a_df <- dplyr::bind_rows(dat_by_uid[perm_a_uids])
+        perm_b_df <- dplyr::bind_rows(dat_by_uid[perm_b_uids])
 
-        perm_gvt_df$id <- perm_gvt_df$uid
-        perm_jdr_df$id <- perm_jdr_df$uid
+        perm_a_df$id <- perm_a_df$uid
+        perm_b_df$id <- perm_b_df$uid
 
-        perm_gvt_params <- compute_two_sex_logic(perm_gvt_df, n_gvt)$params
-        perm_jdr_params <- compute_two_sex_logic(perm_jdr_df, n_jdr)$params
+        perm_a_params <- compute_two_sex_logic(perm_a_df, n_a)$params
+        perm_b_params <- compute_two_sex_logic(perm_b_df, n_b)$params
 
         D <- purrr::map_dbl(param_names, function(pm) {
-          as.numeric(perm_gvt_params[[pm]]) -
-            as.numeric(perm_jdr_params[[pm]])
+          as.numeric(perm_a_params[[pm]]) -
+            as.numeric(perm_b_params[[pm]])
         })
 
         names(D) <- param_names
@@ -481,6 +682,7 @@ perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
     p_val <- mean(abs(vals) >= abs(D_obs[pm]), na.rm = TRUE)
 
     data.frame(
+      Comparison  = paste(group_a, "vs", group_b),
       Metric      = pm,
       D_obs       = D_obs[pm],
       D_null_mean = mean(vals, na.rm = TRUE),
@@ -493,7 +695,12 @@ perm_test_real_parallel <- function(df_gvt, df_jdr, reps) {
   })
 }
 
-perm_results <- perm_test_real_parallel(dat_GVT, dat_JDR, B_perm)
+genotype_pairs <- combn(strain_order, 2, simplify = FALSE)
+perm_results <- purrr::map_dfr(genotype_pairs, function(pair) {
+  perm_test_real_parallel(
+    dat_pop[[pair[1]]], dat_pop[[pair[2]]], pair[1], pair[2], B_perm
+  )
+})
 
 print(perm_results)
 # ------------------------------------------------------------------------------
@@ -646,63 +853,31 @@ p_sxj <- ggplot(Sxj_all %>%
 ggsave(paste0(out_prefix, "_Sxj_panels.png"),
        plot = p_sxj, dpi = 400, width = 12, height = 5, bg = "white")
 
-df_pop <- lt_all %>%
-  select(Strain, Age, lx) %>%
-  mutate(Group = factor(paste(Strain, "population"),
-                        levels = paste(strain_order, "population")))
-
-df_sex <- lxsex_all %>%
+df_plot <- lxsex_all %>%
   filter(Sex != "Unknown") %>%
-  select(Strain, Age, lx, Sex) %>%
-  rename(Group = Sex)
+  mutate(
+    Strain = factor(as.character(Strain), levels = strain_order),
+    Sex = factor(Sex, levels = c("Female", "Male"))
+  )
 
-df_plot <- bind_rows(df_pop, df_sex) %>%
-  mutate(Strain = factor(as.character(Strain), levels = strain_order))
-
-group_colors <- c(
-  "JDR1-Sus population" = "#1b3a4b",
-  "GVT-Aba population" = "#800000",
-  "F1 population" = "#238b45",
-  "F1' population" = "#756bb1",
-  "Female" = "#333333",
-  "Male" = "#888888"
-)
-
-group_lines <- c(
-  "JDR1-Sus population" = "solid",
-  "GVT-Aba population" = "solid",
-  "F1 population" = "solid",
-  "F1' population" = "solid",
-  "Female" = "dashed",
-  "Male" = "dotted"
-)
-
-p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Group, linetype = Group)) +
+p_lxsex <- ggplot(df_plot, aes(x = Age, y = lx, color = Strain)) +
   geom_step(linewidth = 0.5, direction = "hv") +
-  geom_text(
-    data = data.frame(
-      Strain = factor(c("JDR1-Sus", "GVT-Aba"), levels = strain_order),
-      Age = 25, lx = 0, label = "Age (days)"
-    ),
-    aes(x = Age, y = lx, label = label),
-    inherit.aes = FALSE,
-    vjust = 5.8,
-    size = 5,
-    color = "black"
-  ) +
-  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
-             as.table = TRUE, dir = "h") +
-  scale_color_manual(values = group_colors, name = "Group") +
-  scale_linetype_manual(values = group_lines, name = "Group") +
+  facet_wrap(vars(Sex), nrow = 1, scales = "free") +
+  scale_color_manual(values = strain_colors, breaks = strain_order,
+                     name = "Genotype", drop = FALSE) +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
-  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
-  coord_cartesian(clip = "off") +
-  labs(x = NULL, y = expression(l[x])) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, by = 0.1),
+    labels = seq(0, 100, by = 10),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(x = "Age (days)", y = expression(l[x])) +
   theme_clean_axes +
   minor_y_ticks +
-  theme(plot.margin = margin(5.5, 5.5, 55, 5.5))
+  theme(plot.margin = margin(5.5, 5.5, 5.5, 5.5))
 ggsave(paste0(out_prefix, "_lx_by_sex.png"),
-       plot = p_lxsex, dpi = 400, width = 11, height = 5, bg = "white")
+       plot = p_lxsex, dpi = 400, width = 11, height = 5.5, bg = "white")
 
 p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
   geom_line(linewidth = 0.5) +
@@ -923,14 +1098,15 @@ p_perm <- ggplot(perm_plot_df, aes(x = Metric, y = D_obs)) +
   scale_x_discrete(labels = label_parsed) +
   labs(
     x = NULL,
-    y = expression(D == hat(theta)[GVT] - hat(theta)[JDR]),
-    caption = "Segment = 95% null interval from label permutation; point = observed difference. H0: GVT = JDR."
+    y = expression(D == hat(theta)[A] - hat(theta)[B]),
+    caption = "Each panel shows one pairwise genotype comparison. Segment = 95% permutation interval; point = observed difference."
   ) +
+  facet_wrap(vars(Comparison), scales = "free_y", ncol = 2) +
   theme_clean_axes +
   minor_y_ticks
 
 ggsave(paste0(out_prefix, "_permutation_test.png"),
-       plot = p_perm, dpi = 400, width = 10, height = 5, bg = "white")
+       plot = p_perm, dpi = 400, width = 12, height = 12, bg = "white")
 
 # ------------------------------------------------------------------------------
 # 10. Console Output
@@ -956,7 +1132,7 @@ table_ci <- comparison_ci %>%
 
 print(as.data.frame(table_ci), row.names = FALSE)
 
-cat("\n--- Real Permutation Test: GVT vs JDR ---\n\n")
+cat("\n--- Pairwise Real Permutation Tests: All Genotypes ---\n\n")
 
 table_perm <- perm_results %>%
   mutate(across(where(is.numeric), ~sprintf("%.5f", .x))) %>%
