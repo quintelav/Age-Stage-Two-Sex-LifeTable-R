@@ -1,6 +1,6 @@
 # ==============================================================================
 # Age-Stage, Two-Sex Life Table Analysis
-# Revised version: statistical corrections + figures in English
+# Revised version 
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -31,8 +31,9 @@ invisible(lapply(pkgs, library, character.only = TRUE))
 
 cat("[INFO] Working directory (outputs are saved here):", normalizePath(getwd()), "\n")
 
-# Set LIFETABLE_XLSX to the workbook path, or place data.xlsx in the project folder.
-file_path  <- Sys.getenv("LIFETABLE_XLSX", unset = file.path(getwd(), "data.xlsx"))
+# Set LIFETABLE_XLSX to another workbook path if needed; by default use the
+# cleaned and updated workbook in the project folder.
+file_path  <- Sys.getenv("LIFETABLE_XLSX", unset = file.path(getwd(), "data_limpa.xlsx"))
 if (!file.exists(file_path)) {
   stop("Excel workbook not found: ", file_path,
        "\nSet LIFETABLE_XLSX or place data_limpa.xlsx in the current project folder.")
@@ -429,10 +430,41 @@ calc_lx_sex <- function(df, n0_real) {
     group_by(sex) %>%
     summarise(n0_sex = n_distinct(id), .groups = "drop")
 
-  df %>%
+  # A missing daily row is not evidence of death. Complete each individual's
+  # observed age span and carry the last recorded alive/dead state across
+  # internal gaps; a later observed alive row therefore confirms survival
+  # through the missing days. Do not extend records before first or after last
+  # observation. Explicit 0 -> 1 status reversals remain visible for auditing.
+  individual_status <- df %>%
     filter(sex %in% c("f", "m")) %>%
     group_by(age, sex, id) %>%
-    summarise(alive_id = max(alive > 0, na.rm = TRUE), .groups = "drop") %>%
+    summarise(
+      alive_id = case_when(
+        any(alive == 1, na.rm = TRUE) ~ 1L,
+        any(alive == 0, na.rm = TRUE) ~ 0L,
+        TRUE ~ NA_integer_
+      ),
+      .groups = "drop"
+    ) %>%
+    group_by(sex, id) %>%
+    complete(age = seq(min(age), max(age), by = 1)) %>%
+    arrange(age, .by_group = TRUE) %>%
+    fill(alive_id, .direction = "down") %>%
+    ungroup()
+
+  reversals <- individual_status %>%
+    filter(!is.na(alive_id)) %>%
+    group_by(sex, id) %>%
+    arrange(age, .by_group = TRUE) %>%
+    summarise(has_reversal = any(lag(alive_id) == 0 & alive_id == 1, na.rm = TRUE),
+              .groups = "drop") %>%
+    filter(has_reversal)
+  if (nrow(reversals) > 0) {
+    warning(nrow(reversals), " individual(s) have an observed alive=0 to alive=1 ",
+            "reversal; these contradictions were not corrected automatically.")
+  }
+
+  individual_status %>%
     group_by(age, sex) %>%
     summarise(n_alive = sum(alive_id, na.rm = TRUE), .groups = "drop") %>%
     left_join(n0_by_sex, by = "sex") %>%
@@ -511,7 +543,13 @@ run_boot_parallel <- function(df, n0_original, reps) {
       parallel::parLapply(cl, seq_len(batch_sizes[batch]), function(i) {
         set.seed(seeds[i])
         samp <- sample(ids, n0_original, replace = TRUE)
-        boot_df <- dplyr::bind_rows(dat_list[samp])
+        # Give every draw a unique ID. Repeated selections of one individual
+        # are distinct bootstrap copies and must not be collapsed downstream.
+        boot_df <- dplyr::bind_rows(lapply(seq_along(samp), function(draw_id) {
+          sampled_individual <- dat_list[[samp[[draw_id]]]]
+          sampled_individual$id <- paste0("boot_", draw_id)
+          sampled_individual
+        }))
         compute_two_sex_logic(boot_df, n0_real = n0_original)$params
       })
     )
@@ -545,16 +583,52 @@ get_percentile_ci <- function(boot_df, real_params) {
 
   purrr::map_dfr(param_names, function(pm) {
     boot_vals <- boot_df[[pm]]
-    boot_vals <- boot_vals[!is.na(boot_vals)]
+    boot_vals <- boot_vals[is.finite(boot_vals)]
 
     data.frame(
       Metric   = pm,
       Point    = as.numeric(real_params[[pm]]),
-      Perc_LCL = quantile(boot_vals, 0.025, na.rm = TRUE),
-      Perc_UCL = quantile(boot_vals, 0.975, na.rm = TRUE)
+      Perc_LCL = if (length(boot_vals) > 0) {
+        unname(quantile(boot_vals, 0.025))
+      } else {
+        NA_real_
+      },
+      Perc_UCL = if (length(boot_vals) > 0) {
+        unname(quantile(boot_vals, 0.975))
+      } else {
+        NA_real_
+      }
     )
   })
 }
+
+get_bootstrap_diagnostics <- function(boot_df, genotype) {
+  n_rm_nonpositive_or_failed <- sum(
+    !is.finite(boot_df$rm) | boot_df$rm <= 0,
+    na.rm = TRUE
+  )
+  positive_rm <- boot_df$rm[is.finite(boot_df$rm) & boot_df$rm > 0]
+
+  purrr::map_dfr(names(boot_df), function(metric) {
+    values <- boot_df[[metric]]
+    data.frame(
+      Genotype = genotype,
+      Metric = metric,
+      B_total = length(values),
+      B_finite = sum(is.finite(values)),
+      B_nonfinite = sum(!is.finite(values)),
+      B_rm_nonpositive_or_failed = n_rm_nonpositive_or_failed,
+      Min_positive_rm = if (length(positive_rm) > 0) min(positive_rm) else NA_real_
+    )
+  })
+}
+
+bootstrap_diagnostics <- bind_rows(
+  get_bootstrap_diagnostics(boot_JDR, "JDR1-Sus"),
+  get_bootstrap_diagnostics(boot_GVT, "GVT-Aba"),
+  get_bootstrap_diagnostics(boot_F1, "F1"),
+  get_bootstrap_diagnostics(boot_F1p, "F1'")
+)
 
 ic_GVT <- get_percentile_ci(boot_GVT, res_GVT$params)
 ic_JDR <- get_percentile_ci(boot_JDR, res_JDR$params)
@@ -756,6 +830,7 @@ pf_audit <- bind_rows(
 
 save_csv(comparison_ci, "confidence_intervals")
 save_csv(all_genotype_ci, "confidence_intervals_by_genotype")
+save_csv(bootstrap_diagnostics, "bootstrap_diagnostics")
 save_csv(perm_results, "permutation_test")
 save_csv(Sxj_all, "Sxj")
 save_csv(Vx_all, "Vx")
@@ -965,8 +1040,7 @@ p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = St
   coord_cartesian(clip = "off") +
   labs(
     x = NULL,
-    y = expression("Life expectancy" ~ (e[xj])),
-    caption = "Stage-specific life expectancy shown as a descriptive approximation."
+    y = expression("Life expectancy" ~ (e[xj]))
   ) +
   theme_clean_axes +
   minor_y_ticks +
@@ -975,43 +1049,12 @@ exj_panel_order <- ggplot_build(p_exj)$layout$layout$Strain
 cat("[INFO] exj figure panel order:", paste(exj_panel_order, collapse = " | "), "\n")
 ggsave(paste0(out_prefix, "_exj_approx.png"),
        plot = p_exj, dpi = 400, width = 12, height = 5, bg = "white")
-boot_df_long <- bind_rows(
-  boot_JDR %>% mutate(Strain = "JDR1-Sus"),
-  boot_GVT %>% mutate(Strain = "GVT-Aba"),
-  boot_F1 %>% mutate(Strain = "F1"),
-  boot_F1p %>% mutate(Strain = "F1'")
-) %>%
-  pivot_longer(
-    cols = c("R0", "rm", "lambda", "T", "DT"),
-    names_to = "Metric",
-    values_to = "Value"
-  ) %>%
-  mutate(
-    Metric = case_when(
-      Metric == "R0"     ~ "R[0]",
-      Metric == "rm"     ~ "r[m]",
-      Metric == "lambda" ~ "lambda",
-      Metric == "T"      ~ "T",
-      Metric == "DT"     ~ "DT"
-    ),
-    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
-    Strain = factor(Strain, levels = strain_order)
-  )
-
-boot_df_plot <- boot_df_long %>%
-  group_by(Metric, Strain) %>%
-  filter(
-    Value >= quantile(Value, 0.025, na.rm = TRUE),
-    Value <= quantile(Value, 0.975, na.rm = TRUE)
-  ) %>%
-  ungroup()
-
 ic_long <- bind_rows(
   ic_JDR %>% mutate(Strain = "JDR1-Sus"),
   ic_GVT %>% mutate(Strain = "GVT-Aba"),
   ic_F1 %>% mutate(Strain = "F1"),
   ic_F1p %>% mutate(Strain = "F1'")
-) %>%
+  ) %>%
   mutate(
     Metric = case_when(
       Metric == "R0"     ~ "R[0]",
@@ -1024,17 +1067,43 @@ ic_long <- bind_rows(
     Strain = factor(Strain, levels = strain_order)
   )
 
-p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
-  geom_boxplot(alpha = 0.7, outlier.size = 1.2, outlier.shape = 21,
-               color = "black", width = 0.45, linewidth = 0.6) +
-  geom_errorbar(
-    data = ic_long,
-    aes(x = Strain, ymin = Perc_LCL, ymax = Perc_UCL),
-    inherit.aes = FALSE,
-    width = 0.2,
-    linewidth = 0.9,
-    color = "black"
-  ) +
+boot_plot_long <- bind_rows(
+  boot_JDR %>% mutate(Strain = "JDR1-Sus"),
+  boot_GVT %>% mutate(Strain = "GVT-Aba"),
+  boot_F1 %>% mutate(Strain = "F1"),
+  boot_F1p %>% mutate(Strain = "F1'")
+) %>%
+  tidyr::pivot_longer(
+    cols = -Strain,
+    names_to = "Metric",
+    values_to = "Bootstrap_value"
+  ) %>%
+  mutate(
+    Metric = case_when(
+      Metric == "R0"     ~ "R[0]",
+      Metric == "rm"     ~ "r[m]",
+      Metric == "lambda" ~ "lambda",
+      Metric == "T"      ~ "T",
+      Metric == "DT"     ~ "DT"
+    ),
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
+    Strain = factor(Strain, levels = strain_order)
+  ) %>%
+  filter(is.finite(Bootstrap_value)) %>%
+  group_by(Metric, Strain) %>%
+  # Limit the display to the central 95% to keep extreme bootstrap tails
+  # from compressing the boxplots; percentile CIs remain in the result tables.
+  filter(
+    Bootstrap_value >= quantile(Bootstrap_value, 0.025),
+    Bootstrap_value <= quantile(Bootstrap_value, 0.975)
+  ) %>%
+  ungroup()
+
+p_parameters_boxplot <- ggplot(
+  boot_plot_long,
+  aes(x = Strain, y = Bootstrap_value, fill = Strain)
+) +
+  geom_boxplot(width = 0.62, outlier.shape = NA, linewidth = 0.55) +
   geom_point(
     data = ic_long,
     aes(x = Strain, y = Point),
@@ -1042,25 +1111,35 @@ p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
     shape = 23,
     size = 2.5,
     fill = "white",
-    color = "black"
+    color = "black",
+    stroke = 0.7,
+    na.rm = TRUE
   ) +
-  scale_fill_manual(values = strain_colors) +
+  scale_fill_manual(values = strain_colors, guide = "none") +
   facet_wrap(~Metric, scales = "free_y", nrow = 1, labeller = label_parsed) +
   labs(
-    x = NULL,
-    y = "Estimated value",
-    caption = "Box = bootstrap distribution truncated to the 2.5-97.5 percentile range; segment = 95% percentile CI; diamond = point estimate."
+    x = "Genotype",
+    y = "Bootstrap estimate (central 95%)"
   ) +
   theme_clean_axes +
   minor_y_ticks +
   theme(
     legend.position = "none",
-    axis.text.x = element_text(face = "bold", size = 13),
-    panel.spacing = unit(1.2, "lines")
+    axis.text.x = element_text(face = "bold", size = 9, angle = 45,
+                               hjust = 1, vjust = 1),
+    axis.title.x = element_text(margin = margin(t = 10)),
+    axis.title.y = element_text(margin = margin(r = 10)),
+    panel.spacing = unit(1.1, "lines"),
+    plot.caption = element_blank(),
+    plot.margin = margin(8, 8, 18, 8)
   )
 
+# Save to both established filenames so downstream references to either name
+# receive the current boxplot figure.
+ggsave(paste0(out_prefix, "_parameters_ci.png"),
+       plot = p_parameters_boxplot, dpi = 400, width = 18, height = 6.5, bg = "white")
 ggsave(paste0(out_prefix, "_parameters_boxplot.png"),
-       plot = p_boxplot, dpi = 400, width = 13, height = 6, bg = "white")
+       plot = p_parameters_boxplot, dpi = 400, width = 18, height = 6.5, bg = "white")
 
 perm_plot_df <- perm_results %>%
   mutate(
