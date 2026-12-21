@@ -1,3 +1,8 @@
+# If you use or adapt this script, please cite the repository:
+# Quintela, V. (2026). Age-Stage, Two-Sex Life Table Analysis in R: A pipeline for demographic evaluation and fitness cost estimation in Phthorimaea absoluta. GitHub repository.
+# https://github.com/quintelav/Age-Stage-Two-Sex-LifeTable-R
+# See CITATION.cff for citation metadata.
+
 # ==============================================================================
 # Age-Stage, Two-Sex Life Table Analysis
 # Revised version 
