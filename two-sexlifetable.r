@@ -891,39 +891,56 @@ stage_linetypes <- c("Egg" = "solid", "L1" = "dashed", "L2" = "dotted",
                      "L3" = "dotdash", "L4" = "twodash", "Pupa" = "longdash",
                      "Adult" = "1F")
 
-p_sxj <- ggplot(Sxj_all %>%
-                  filter(!is.na(Stage)) %>%
-                  mutate(Strain = factor(as.character(Strain), levels = strain_order)),
-                aes(x = Age, y = Sxj, color = Stage, shape = Stage,
-                    linetype = Stage, group = Stage)) +
-  geom_line(linewidth = 0.35) +
-  geom_point(size = 1.7, stroke = 0.55, fill = "white") +
-  geom_text(
-    data = data.frame(
-      Strain = factor(strain_order, levels = strain_order),
-      Age = 25, Sxj = 0, label = "Age (days)"
-    ),
-    aes(x = Age, y = Sxj, label = label),
-    inherit.aes = FALSE,
-    vjust = 5.8,
-    size = 3,
-    color = "black"
+make_sxj_plot <- function(genotype) {
+  ggplot(
+    Sxj_all %>%
+      filter(!is.na(Stage), as.character(Strain) == genotype),
+    aes(x = Age, y = Sxj, color = Stage, shape = Stage,
+        linetype = Stage, group = Stage)
   ) +
-  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
-             as.table = TRUE, dir = "h") +
-  scale_color_manual(values = stage_colors, name = "Stage") +
-  scale_shape_manual(values = stage_shapes, name = "Stage") +
-  scale_linetype_manual(values = stage_linetypes, name = "Stage") +
-  scale_x_continuous(breaks = seq(0, 50, 10)) +
-  scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
-  coord_cartesian(clip = "off") +
-  labs(x = NULL, y = expression(S[xj])) +
-  theme_clean_axes +
-  minor_y_ticks +
-  theme(plot.margin = margin(5.5, 5.5, 30, 5.5),
-        legend.key.width = unit(1.0, "lines"))
-ggsave(paste0(out_prefix, "_Sxj_panels.png"),
-       plot = p_sxj, dpi = 400, width = 12, height = 7.2, bg = "white")
+    geom_line(linewidth = 0.35) +
+    geom_point(size = 1.7, stroke = 0.55, fill = "white") +
+    scale_color_manual(values = stage_colors, name = "Stage", drop = FALSE) +
+    scale_shape_manual(values = stage_shapes, name = "Stage", drop = FALSE) +
+    scale_linetype_manual(values = stage_linetypes, name = "Stage", drop = FALSE) +
+    scale_x_continuous(breaks = seq(0, 50, 10)) +
+    scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
+    labs(
+      title = genotype,
+      x = "Age (days)",
+      y = expression("Survival (" * S[xj] * ")")
+    ) +
+    theme_clean_axes +
+    minor_y_ticks +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      legend.position = "right",
+      legend.key.width = unit(1.0, "lines")
+    )
+}
+
+sxj_plots <- lapply(strain_order, make_sxj_plot)
+names(sxj_plots) <- strain_order
+
+grDevices::png(
+  filename = paste0(out_prefix, "_Sxj_panels.png"),
+  width = 4800,
+  height = 2880,
+  res = 400,
+  bg = "white"
+)
+grid::grid.newpage()
+grid::pushViewport(grid::viewport(layout = grid::grid.layout(nrow = 2, ncol = 2)))
+for (i in seq_along(sxj_plots)) {
+  grid::pushViewport(grid::viewport(
+    layout.pos.row = ((i - 1) %/% 2) + 1,
+    layout.pos.col = ((i - 1) %% 2) + 1
+  ))
+  print(sxj_plots[[i]], newpage = FALSE)
+  grid::popViewport()
+}
+grid::popViewport()
+grDevices::dev.off()
 
 df_plot <- lxsex_all %>%
   filter(Sex != "Unknown") %>%
