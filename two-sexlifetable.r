@@ -5,7 +5,7 @@
 
 # ==============================================================================
 # Age-Stage, Two-Sex Life Table Analysis
-# Revised version: statistical corrections + figures in English
+# Revised version 
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -23,7 +23,7 @@ if (!requireNamespace("readxl", quietly = TRUE)) {
 
 library(readxl)
 
-pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "boot", "purrr", "multcompView")
+pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "boot", "purrr")
 options(timeout = 1800)
 
 for (p in pkgs) {
@@ -36,36 +36,22 @@ invisible(lapply(pkgs, library, character.only = TRUE))
 
 cat("[INFO] Working directory (outputs are saved here):", normalizePath(getwd()), "\n")
 
-# Set LIFETABLE_XLSX to the workbook path, or place data.xlsx in the project folder.
-file_path  <- Sys.getenv("LIFETABLE_XLSX", unset = file.path(getwd(), "data.xlsx"))
+# Set LIFETABLE_XLSX to another workbook path if needed; by default use the
+# cleaned and updated workbook in the project folder.
+updated_workbook <- "C:/Users/quint/OneDrive/Documentos/ChatGPT/Two-sex life table/outputs/01a260ef-315b-7f20-8eee-d833d6093115/data_limpa27122026_corrigida.xlsx"
+file_path <- Sys.getenv("LIFETABLE_XLSX", unset = updated_workbook)
 if (!file.exists(file_path)) {
   stop("Excel workbook not found: ", file_path,
        "\nSet LIFETABLE_XLSX or place data_limpa.xlsx in the current project folder.")
 }
-# Save every output beside this script, including when it is launched from another working directory.
-get_script_dir <- function() {
-  file_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
-  if (length(file_arg) > 0) {
-    return(dirname(normalizePath(sub("^--file=", "", file_arg[1]), mustWork = FALSE)))
-  }
-
-  ofile <- tryCatch(sys.frames()[[1]]$ofile, error = function(e) NULL)
-  if (!is.null(ofile) && nzchar(ofile)) {
-    return(dirname(normalizePath(ofile, mustWork = FALSE)))
-  }
-
-  getwd()
-}
-
-out_prefix <- file.path(get_script_dir(), "Tuta_absoluta_Results_revised")
+out_prefix <- "Tuta_absoluta_Results_revised"
 
 B_reps    <- 100
-# 10,000 draws provide finer Monte Carlo resolution for exploratory pairwise tests.
 B_perm    <- 100
 seed_main <- 123
 
-casais_GVT <- 28
-casais_JDR <- 28
+casais_GVT <- 21
+casais_JDR <- 25
 casais_F1 <- 15
 casais_F1p <- 15
 
@@ -450,10 +436,41 @@ calc_lx_sex <- function(df, n0_real) {
     group_by(sex) %>%
     summarise(n0_sex = n_distinct(id), .groups = "drop")
 
-  df %>%
+  # A missing daily row is not evidence of death. Complete each individual's
+  # observed age span and carry the last recorded alive/dead state across
+  # internal gaps; a later observed alive row therefore confirms survival
+  # through the missing days. Do not extend records before first or after last
+  # observation. Explicit 0 -> 1 status reversals remain visible for auditing.
+  individual_status <- df %>%
     filter(sex %in% c("f", "m")) %>%
     group_by(age, sex, id) %>%
-    summarise(alive_id = max(alive > 0, na.rm = TRUE), .groups = "drop") %>%
+    summarise(
+      alive_id = case_when(
+        any(alive == 1, na.rm = TRUE) ~ 1L,
+        any(alive == 0, na.rm = TRUE) ~ 0L,
+        TRUE ~ NA_integer_
+      ),
+      .groups = "drop"
+    ) %>%
+    group_by(sex, id) %>%
+    complete(age = seq(min(age), max(age), by = 1)) %>%
+    arrange(age, .by_group = TRUE) %>%
+    fill(alive_id, .direction = "down") %>%
+    ungroup()
+
+  reversals <- individual_status %>%
+    filter(!is.na(alive_id)) %>%
+    group_by(sex, id) %>%
+    arrange(age, .by_group = TRUE) %>%
+    summarise(has_reversal = any(lag(alive_id) == 0 & alive_id == 1, na.rm = TRUE),
+              .groups = "drop") %>%
+    filter(has_reversal)
+  if (nrow(reversals) > 0) {
+    warning(nrow(reversals), " individual(s) have an observed alive=0 to alive=1 ",
+            "reversal; these contradictions were not corrected automatically.")
+  }
+
+  individual_status %>%
     group_by(age, sex) %>%
     summarise(n_alive = sum(alive_id, na.rm = TRUE), .groups = "drop") %>%
     left_join(n0_by_sex, by = "sex") %>%
@@ -532,7 +549,13 @@ run_boot_parallel <- function(df, n0_original, reps) {
       parallel::parLapply(cl, seq_len(batch_sizes[batch]), function(i) {
         set.seed(seeds[i])
         samp <- sample(ids, n0_original, replace = TRUE)
-        boot_df <- dplyr::bind_rows(dat_list[samp])
+        # Give every draw a unique ID. Repeated selections of one individual
+        # are distinct bootstrap copies and must not be collapsed downstream.
+        boot_df <- dplyr::bind_rows(lapply(seq_along(samp), function(draw_id) {
+          sampled_individual <- dat_list[[samp[[draw_id]]]]
+          sampled_individual$id <- paste0("boot_", draw_id)
+          sampled_individual
+        }))
         compute_two_sex_logic(boot_df, n0_real = n0_original)$params
       })
     )
@@ -566,16 +589,52 @@ get_percentile_ci <- function(boot_df, real_params) {
 
   purrr::map_dfr(param_names, function(pm) {
     boot_vals <- boot_df[[pm]]
-    boot_vals <- boot_vals[!is.na(boot_vals)]
+    boot_vals <- boot_vals[is.finite(boot_vals)]
 
     data.frame(
       Metric   = pm,
       Point    = as.numeric(real_params[[pm]]),
-      Perc_LCL = quantile(boot_vals, 0.025, na.rm = TRUE),
-      Perc_UCL = quantile(boot_vals, 0.975, na.rm = TRUE)
+      Perc_LCL = if (length(boot_vals) > 0) {
+        unname(quantile(boot_vals, 0.025))
+      } else {
+        NA_real_
+      },
+      Perc_UCL = if (length(boot_vals) > 0) {
+        unname(quantile(boot_vals, 0.975))
+      } else {
+        NA_real_
+      }
     )
   })
 }
+
+get_bootstrap_diagnostics <- function(boot_df, genotype) {
+  n_rm_nonpositive_or_failed <- sum(
+    !is.finite(boot_df$rm) | boot_df$rm <= 0,
+    na.rm = TRUE
+  )
+  positive_rm <- boot_df$rm[is.finite(boot_df$rm) & boot_df$rm > 0]
+
+  purrr::map_dfr(names(boot_df), function(metric) {
+    values <- boot_df[[metric]]
+    data.frame(
+      Genotype = genotype,
+      Metric = metric,
+      B_total = length(values),
+      B_finite = sum(is.finite(values)),
+      B_nonfinite = sum(!is.finite(values)),
+      B_rm_nonpositive_or_failed = n_rm_nonpositive_or_failed,
+      Min_positive_rm = if (length(positive_rm) > 0) min(positive_rm) else NA_real_
+    )
+  })
+}
+
+bootstrap_diagnostics <- bind_rows(
+  get_bootstrap_diagnostics(boot_JDR, "JDR1-Sus"),
+  get_bootstrap_diagnostics(boot_GVT, "GVT-Aba"),
+  get_bootstrap_diagnostics(boot_F1, "F1"),
+  get_bootstrap_diagnostics(boot_F1p, "F1'")
+)
 
 ic_GVT <- get_percentile_ci(boot_GVT, res_GVT$params)
 ic_JDR <- get_percentile_ci(boot_JDR, res_JDR$params)
@@ -700,8 +759,7 @@ perm_test_real_parallel <- function(df_a, df_b, group_a, group_b, reps) {
     vals <- D_perm_df[[pm]]
     vals <- vals[!is.na(vals)]
 
-    n_extreme <- sum(abs(vals) >= abs(D_obs[pm]), na.rm = TRUE)
-    p_val <- (n_extreme + 1) / (length(vals) + 1)
+    p_val <- mean(abs(vals) >= abs(D_obs[pm]), na.rm = TRUE)
 
     data.frame(
       Comparison  = paste(group_a, "vs", group_b),
@@ -722,48 +780,9 @@ perm_results <- purrr::map_dfr(genotype_pairs, function(pair) {
   perm_test_real_parallel(
     dat_pop[[pair[1]]], dat_pop[[pair[2]]], pair[1], pair[2], B_perm
   )
-}) %>%
-  group_by(Metric) %>%
-  mutate(
-    # Exploratory p-values remain unadjusted; Holm values are retained for reference.
-    p_value_holm = p.adjust(p_value, method = "holm"),
-    sig_005 = ifelse(p_value < 0.05, "Yes", "No"),
-    sig_001 = ifelse(p_value < 0.01, "Yes", "No")
-  ) %>%
-  ungroup()
-
-# Exploratory compact-letter display from unadjusted pairwise permutation p-values.
-# Each metric receives its own set of letters across all four genotypes.
-perm_letters <- perm_results %>%
-  group_by(Metric) %>%
-  group_modify(function(.x, .y) {
-    p_matrix <- matrix(
-      1,
-      nrow = length(strain_order), ncol = length(strain_order),
-      dimnames = list(strain_order, strain_order)
-    )
-
-    for (i in seq_len(nrow(.x))) {
-      groups <- strsplit(.x$Comparison[i], " vs ", fixed = TRUE)[[1]]
-      p_matrix[groups[1], groups[2]] <- .x$p_value[i]
-      p_matrix[groups[2], groups[1]] <- .x$p_value[i]
-    }
-
-    letters <- multcompView::multcompLetters(
-      p_matrix, compare = "<", threshold = 0.05
-    )$Letters
-
-    data.frame(Genotype = names(letters), Letters = unname(letters))
-  }) %>%
-  ungroup()
-
-combined_results_table <- all_genotype_ci %>%
-  left_join(perm_letters, by = c("Metric", "Genotype")) %>%
-  arrange(factor(Metric, levels = c("R0", "rm", "lambda", "T", "DT")),
-          factor(Genotype, levels = strain_order))
+})
 
 print(perm_results)
-print(combined_results_table)
 # ------------------------------------------------------------------------------
 # 8. Export Tables
 # ------------------------------------------------------------------------------
@@ -817,8 +836,8 @@ pf_audit <- bind_rows(
 
 save_csv(comparison_ci, "confidence_intervals")
 save_csv(all_genotype_ci, "confidence_intervals_by_genotype")
+save_csv(bootstrap_diagnostics, "bootstrap_diagnostics")
 save_csv(perm_results, "permutation_test")
-save_csv(combined_results_table, "bootstrap_permutation_letters")
 save_csv(Sxj_all, "Sxj")
 save_csv(Vx_all, "Vx")
 save_csv(exj_all, "exj_approx")
@@ -846,8 +865,7 @@ theme_clean_axes <- theme_classic(base_size = 14) +
 
 minor_y_ticks <- guides(y = guide_axis(minor.ticks = TRUE))
 
-strain_colors <- c("JDR1-Sus" = "#1b3a4b", "GVT-Aba" = "#800000",
-                   "F1" = "#238b45", "F1'" = "#756bb1")
+strain_colors <- c("JDR1-Sus" = "#20252B", "GVT-Aba" = "#555B63", "F1" = "#858B92", "F1'" = "#B0B4B8")
 
 Sxj_all <- Sxj_all %>%
   mutate(
@@ -864,30 +882,40 @@ Sxj_all <- Sxj_all %>%
     Stage = factor(Stage, levels = c("Egg", "L1", "L2", "L3", "L4", "Pupa", "Adult"))
   )
 
-stage_colors <- c(
-  "Egg" = "#1B9E77",
-  "L1" = "#D95F02",
-  "L2" = "#7570B3",
-  "L3" = "#E7298A",
-  "L4" = "#66A61E",
-  "Pupa" = "#E6AB02",
-  "Adult" = "#E31A1C"
-)
-
-stage_shapes <- c(
-  "Egg" = 16,
-  "L1" = 17,
-  "L2" = 15,
-  "L3" = 25,
-  "L4" = 18,
-  "Pupa" = 23,
-  "Adult" = 21
-)
-
-# Sxj figure is generated by a dedicated plot-only script so that the
-# monochrome stage styling and duplicated right y-axis are the official version.
-source(file.path(getwd(), "plot_Sxj_panels.R"), local = TRUE)
-
+stage_colors <- c("Egg" = "#414851", "L1" = "#414851", "L2" = "#414851", "L3" = "#414851", "L4" = "#414851", "Pupa" = "#414851", "Adult" = "#414851")
+stage_shapes <- c("Egg" = 16, "L1" = 17, "L2" = 15, "L3" = 6, "L4" = 3, "Pupa" = 5, "Adult" = 1)
+stage_linetypes <- c("Egg" = "solid", "L1" = "dashed", "L2" = "dotted", "L3" = "dotdash", "L4" = "twodash", "Pupa" = "longdash", "Adult" = "1F")
+p_sxj <- ggplot(Sxj_all %>%
+                  filter(!is.na(Stage)) %>%
+                  mutate(Strain = factor(as.character(Strain), levels = strain_order)),
+                aes(x = Age, y = Sxj, color = Stage, shape = Stage, linetype = Stage, group = Stage)) +
+  geom_line(linewidth = 0.35) +
+  geom_point(size = 1.7, stroke = 0.55, fill = "white") +
+  geom_text(
+    data = data.frame(
+      Strain = factor(strain_order, levels = strain_order),
+      Age = 25, Sxj = 0, label = "Age (days)"
+    ),
+    aes(x = Age, y = Sxj, label = label),
+    inherit.aes = FALSE,
+    vjust = 5.8,
+    size = 3,
+    color = "black"
+  ) +
+  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
+             as.table = TRUE, dir = "h") +
+  scale_color_manual(values = stage_colors, name = "Stage") +
+  scale_shape_manual(values = stage_shapes, name = "Stage") +
+  scale_linetype_manual(values = stage_linetypes, name = "Stage") +
+  scale_x_continuous(breaks = seq(0, 50, 10)) +
+  scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = expression(S[xj])) +
+  theme_clean_axes +
+  minor_y_ticks +
+  theme(plot.margin = margin(5.5, 5.5, 30, 5.5), legend.key.width = unit(1.0, "lines"))
+ggsave(paste0(out_prefix, "_Sxj_panels.png"),
+       plot = p_sxj, dpi = 400, width = 12, height = 7.2, bg = "white")
 df_plot <- lxsex_all %>%
   filter(Sex != "Unknown") %>%
   mutate(
@@ -932,10 +960,33 @@ p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
 ggsave(paste0(out_prefix, "_pf_by_age.png"),
        plot = p_pfx, dpi = 400, width = 8, height = 5, bg = "white")
 
-source(file.path(getwd(), "plot_mx.R"), local = TRUE)
+p_mx <- ggplot(lt_all, aes(x = Age, y = mx, linetype = Strain, group = Strain)) +
+  geom_line(linewidth = 0.55, color = "#414851") +
+  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed",
+                                   "F1" = "dotdash", "F1'" = "longdash"),
+                        name = "Genotype") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  labs(x = "Age (days)", y = expression(m[x] ~ "(eggs/female/day)")) +
+  theme_clean_axes +
+  minor_y_ticks
 
-source(file.path(getwd(), "plot_Vx_panels.R"), local = TRUE)
+ggsave(paste0(out_prefix, "_mx.png"),
+       plot = p_mx, dpi = 400, width = 8, height = 5, bg = "white")
 
+p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
+               aes(x = Age, y = Vx, linetype = Strain, group = Strain)) +
+  geom_line(linewidth = 0.55, color = "#414851") +
+  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed",
+                                   "F1" = "dotdash", "F1'" = "longdash"),
+                        name = "Genotype") +
+  scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
+  scale_y_continuous(breaks = seq(0, 15, 5), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Age (days)", y = expression(V[x])) +
+  theme_clean_axes +
+  minor_y_ticks
+
+ggsave(paste0(out_prefix, "_Vx.png"),
+       plot = p_Vx, dpi = 400, width = 8, height = 5, bg = "white")
 exj_plot <- exj_all %>%
   filter(!is.na(exj_approx)) %>%
   mutate(
@@ -954,45 +1005,42 @@ exj_plot <- exj_all %>%
   ) %>%
   filter(!is.na(Stage))
 
-source(file.path(getwd(), "plot_exj_panels.R"), local = TRUE)
-
-boot_df_long <- bind_rows(
-  boot_JDR %>% mutate(Strain = "JDR1-Sus"),
-  boot_GVT %>% mutate(Strain = "GVT-Aba"),
-  boot_F1 %>% mutate(Strain = "F1"),
-  boot_F1p %>% mutate(Strain = "F1'")
-) %>%
-  pivot_longer(
-    cols = c("R0", "rm", "lambda", "T", "DT"),
-    names_to = "Metric",
-    values_to = "Value"
-  ) %>%
-  mutate(
-    Metric = case_when(
-      Metric == "R0"     ~ "R[0]",
-      Metric == "rm"     ~ "r[m]",
-      Metric == "lambda" ~ "lambda",
-      Metric == "T"      ~ "T",
-      Metric == "DT"     ~ "DT"
+p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = Stage)) +
+  geom_segment(aes(xend = Age, y = 0, yend = exj_approx), color = "#7B858D", linetype = "dotted", linewidth = 0.3, alpha = 0.7) +
+  geom_point(size = 1.7, stroke = 0.55, fill = "white") +
+  geom_text(
+    data = data.frame(
+      Strain = factor(strain_order, levels = strain_order),
+      Age = 25, exj_approx = 0, label = "Age (days)"
     ),
-    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
-    Strain = factor(Strain, levels = strain_order)
-  )
-
-boot_df_plot <- boot_df_long %>%
-  group_by(Metric, Strain) %>%
-  filter(
-    Value >= quantile(Value, 0.025, na.rm = TRUE),
-    Value <= quantile(Value, 0.975, na.rm = TRUE)
-  ) %>%
-  ungroup()
-
+    aes(x = Age, y = exj_approx, label = label),
+    inherit.aes = FALSE,
+    vjust = 5.8,
+    size = 3,
+    color = "black"
+  ) +
+  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
+             as.table = TRUE, dir = "h") +
+  scale_color_manual(values = stage_colors, name = "Stage") +
+  scale_shape_manual(values = stage_shapes, name = "Stage") +
+  scale_linetype_manual(values = stage_linetypes, name = "Stage") +
+  scale_x_continuous(breaks = seq(0, 50, 10)) +
+  scale_y_continuous(breaks = seq(0, 30, 5), limits = c(0, 30)) +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = expression("Life expectancy" ~ (e[xj]))) +
+  theme_clean_axes +
+  minor_y_ticks +
+  theme(plot.margin = margin(5.5, 5.5, 30, 5.5), legend.key.width = unit(1.0, "lines"))
+exj_panel_order <- ggplot_build(p_exj)$layout$layout$Strain
+cat("[INFO] exj figure panel order:", paste(exj_panel_order, collapse = " | "), "\n")
+ggsave(paste0(out_prefix, "_exj_approx.png"),
+       plot = p_exj, dpi = 400, width = 12, height = 7.2, bg = "white")
 ic_long <- bind_rows(
   ic_JDR %>% mutate(Strain = "JDR1-Sus"),
   ic_GVT %>% mutate(Strain = "GVT-Aba"),
   ic_F1 %>% mutate(Strain = "F1"),
   ic_F1p %>% mutate(Strain = "F1'")
-) %>%
+  ) %>%
   mutate(
     Metric = case_when(
       Metric == "R0"     ~ "R[0]",
@@ -1005,9 +1053,43 @@ ic_long <- bind_rows(
     Strain = factor(Strain, levels = strain_order)
   )
 
-p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
-  geom_boxplot(alpha = 0.7, outlier.size = 1.0, outlier.shape = 21,
-               color = "black", width = 0.42, linewidth = 0.55) +
+boot_plot_long <- bind_rows(
+  boot_JDR %>% mutate(Strain = "JDR1-Sus"),
+  boot_GVT %>% mutate(Strain = "GVT-Aba"),
+  boot_F1 %>% mutate(Strain = "F1"),
+  boot_F1p %>% mutate(Strain = "F1'")
+) %>%
+  tidyr::pivot_longer(
+    cols = -Strain,
+    names_to = "Metric",
+    values_to = "Bootstrap_value"
+  ) %>%
+  mutate(
+    Metric = case_when(
+      Metric == "R0"     ~ "R[0]",
+      Metric == "rm"     ~ "r[m]",
+      Metric == "lambda" ~ "lambda",
+      Metric == "T"      ~ "T",
+      Metric == "DT"     ~ "DT"
+    ),
+    Metric = factor(Metric, levels = c("R[0]", "r[m]", "lambda", "T", "DT")),
+    Strain = factor(Strain, levels = strain_order)
+  ) %>%
+  filter(is.finite(Bootstrap_value)) %>%
+  group_by(Metric, Strain) %>%
+  # Limit the display to the central 95% to keep extreme bootstrap tails
+  # from compressing the boxplots; percentile CIs remain in the result tables.
+  filter(
+    Bootstrap_value >= quantile(Bootstrap_value, 0.025),
+    Bootstrap_value <= quantile(Bootstrap_value, 0.975)
+  ) %>%
+  ungroup()
+
+p_parameters_boxplot <- ggplot(
+  boot_plot_long,
+  aes(x = Strain, y = Bootstrap_value, fill = Strain)
+) +
+  geom_boxplot(width = 0.62, outlier.shape = NA, linewidth = 0.55) +
   geom_point(
     data = ic_long,
     aes(x = Strain, y = Point),
@@ -1015,24 +1097,35 @@ p_boxplot <- ggplot(boot_df_plot, aes(x = Strain, y = Value, fill = Strain)) +
     shape = 23,
     size = 2.5,
     fill = "white",
-    color = "black"
+    color = "black",
+    stroke = 0.7,
+    na.rm = TRUE
   ) +
-  scale_fill_manual(values = strain_colors) +
+  scale_fill_manual(values = strain_colors, guide = "none") +
   facet_wrap(~Metric, scales = "free_y", nrow = 1, labeller = label_parsed) +
   labs(
-    x = NULL,
-    y = "Estimated value",
+    x = "Genotype",
+    y = "Bootstrap estimate (central 95%)"
   ) +
   theme_clean_axes +
   minor_y_ticks +
   theme(
     legend.position = "none",
-    axis.text.x = element_text(face = "bold", size = 8, angle = 30, hjust = 1, vjust = 1),
-    panel.spacing = unit(1.4, "lines")
+    axis.text.x = element_text(face = "bold", size = 9, angle = 45,
+                               hjust = 1, vjust = 1),
+    axis.title.x = element_text(margin = margin(t = 10)),
+    axis.title.y = element_text(margin = margin(r = 10)),
+    panel.spacing = unit(1.1, "lines"),
+    plot.caption = element_blank(),
+    plot.margin = margin(8, 8, 18, 8)
   )
 
+# Save to both established filenames so downstream references to either name
+# receive the current boxplot figure.
+ggsave(paste0(out_prefix, "_parameters_ci.png"),
+       plot = p_parameters_boxplot, dpi = 400, width = 18, height = 6.5, bg = "white")
 ggsave(paste0(out_prefix, "_parameters_boxplot.png"),
-       plot = p_boxplot, dpi = 400, width = 16, height = 7, bg = "white")
+       plot = p_parameters_boxplot, dpi = 400, width = 18, height = 6.5, bg = "white")
 
 perm_plot_df <- perm_results %>%
   mutate(
@@ -1058,9 +1151,9 @@ p_perm <- ggplot(perm_plot_df, aes(x = Metric, y = D_obs)) +
     aes(ymin = D_LCL_95, ymax = D_UCL_95),
     width = 0.2,
     linewidth = 0.9,
-    color = "#1b3a4b"
+    color = "#252A30"
   ) +
-  geom_point(size = 3.5, shape = 21, fill = "#800000", color = "black") +
+  geom_point(size = 3.5, shape = 21, fill = "#A8ADB3", color = "black") +
   geom_text(
     aes(label = sig_label, y = D_UCL_95),
     vjust = -0.8,
@@ -1104,10 +1197,7 @@ table_ci <- comparison_ci %>%
 
 print(as.data.frame(table_ci), row.names = FALSE)
 
-cat("\\n--- Exploratory Pairwise Permutation Tests (unadjusted p-values) ---\\n\\n")
-cat("--- Bootstrap estimates with exploratory permutation letters (unadjusted p-values) ---\\n\\n")
-print(as.data.frame(combined_results_table), row.names = FALSE)
-
+cat("\n--- Pairwise Real Permutation Tests: All Genotypes ---\n\n")
 
 table_perm <- perm_results %>%
   mutate(across(where(is.numeric), ~sprintf("%.5f", .x))) %>%
