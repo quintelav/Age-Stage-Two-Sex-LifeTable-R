@@ -1,0 +1,55 @@
+"Outcome","Genotype_1","Genotype_2","p_adjusted_Holm"
+"Male proportion","JDR1-Sus","GVT-Aba",1
+"Male proportion","JDR1-Sus","F1",1
+"Male proportion","JDR1-Sus","F1'",1
+"Male proportion","GVT-Aba","F1",0.980841418755429
+"Male proportion","GVT-Aba","F1'",0.212399270877515
+"Male proportion","F1","F1'",1
+"Lifetime eggs per female","F1'","F1",1
+"Lifetime eggs per female","GVT-Aba","F1",1
+"Lifetime eggs per female","JDR1-Sus","F1",0.956306549727897
+"Lifetime eggs per female","GVT-Aba","F1'",1
+"Lifetime eggs per female","JDR1-Sus","F1'",0.534092251911933
+"Lifetime eggs per female","JDR1-Sus","GVT-Aba",0.471450385481042
+"Alive in Egg","JDR1-Sus","GVT-Aba",1
+"Alive in Egg","JDR1-Sus","F1",1
+"Alive in Egg","JDR1-Sus","F1'",1
+"Alive in Egg","GVT-Aba","F1",1
+"Alive in Egg","GVT-Aba","F1'",1
+"Alive in Egg","F1","F1'",1
+"Alive in L1","JDR1-Sus","GVT-Aba",1.66448740668843e-07
+"Alive in L1","JDR1-Sus","F1",5.38949443719761e-12
+"Alive in L1","JDR1-Sus","F1'",0.051438501055328
+"Alive in L1","GVT-Aba","F1",0.0490575957021023
+"Alive in L1","GVT-Aba","F1'",0.0176641952861901
+"Alive in L1","F1","F1'",3.50637763606435e-05
+"Alive in L2","JDR1-Sus","GVT-Aba",3.35336834114316e-09
+"Alive in L2","JDR1-Sus","F1",2.89585097374819e-14
+"Alive in L2","JDR1-Sus","F1'",0.0290702031806304
+"Alive in L2","GVT-Aba","F1",0.0290702031806304
+"Alive in L2","GVT-Aba","F1'",0.00564773933783812
+"Alive in L2","F1","F1'",6.50699622366658e-06
+"Alive in L3","JDR1-Sus","GVT-Aba",1.96785738762584e-07
+"Alive in L3","JDR1-Sus","F1",2.84003530021877e-12
+"Alive in L3","JDR1-Sus","F1'",0.0433412568450388
+"Alive in L3","GVT-Aba","F1",0.0433412568450388
+"Alive in L3","GVT-Aba","F1'",0.0433412568450388
+"Alive in L3","F1","F1'",9.91219633778484e-05
+"Alive in L4","JDR1-Sus","GVT-Aba",8.087384330101e-06
+"Alive in L4","JDR1-Sus","F1",8.94313584739136e-10
+"Alive in L4","JDR1-Sus","F1'",0.146597970535054
+"Alive in L4","GVT-Aba","F1",0.0518968565077324
+"Alive in L4","GVT-Aba","F1'",0.0335745192001673
+"Alive in L4","F1","F1'",0.00013524410002114
+"Alive in Pupa","JDR1-Sus","GVT-Aba",0.000969189775377403
+"Alive in Pupa","JDR1-Sus","F1",0.00863162516230917
+"Alive in Pupa","JDR1-Sus","F1'",0.00905485144542582
+"Alive in Pupa","GVT-Aba","F1",1
+"Alive in Pupa","GVT-Aba","F1'",3.60901603842353e-08
+"Alive in Pupa","F1","F1'",1.76189620962376e-06
+"Alive in Adult","JDR1-Sus","GVT-Aba",0.00168904289763615
+"Alive in Adult","JDR1-Sus","F1",0.00168904289763615
+"Alive in Adult","JDR1-Sus","F1'",0.11303388102307
+"Alive in Adult","GVT-Aba","F1",0.669557748019142
+"Alive in Adult","GVT-Aba","F1'",5.098905854573e-06
+"Alive in Adult","F1","F1'",1.45799709408706e-05

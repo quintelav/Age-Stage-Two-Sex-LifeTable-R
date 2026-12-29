@@ -1,0 +1,11 @@
+"Outcome","Test","Statistic","df","p_value"
+"Initial sex composition","Pearson chi-square",4.92246275655078,3,0.177563648152511
+"Sex composition among adults","Pearson chi-square",1.97767758100322,3,0.577052709481371
+"Lifetime eggs per female","Kruskal-Wallis",4.39468136623403,3,0.221879055074275
+"Alive in Egg","Pearson chi-square",2.34202962962963,3,0.504516996112157
+"Alive in L1","Pearson chi-square",57.5901232469992,3,1.92278868094139e-12
+"Alive in L2","Pearson chi-square",67.9440625602128,3,1.17599791453953e-14
+"Alive in L3","Pearson chi-square",57.8836437394296,3,1.66441618505231e-12
+"Alive in L4","Pearson chi-square",48.6052141123214,3,1.58295210488942e-10
+"Alive in Pupa","Pearson chi-square",42.4535444119051,3,3.21453176101011e-09
+"Alive in Adult","Pearson chi-square",36.5705133667237,3,5.67207980287599e-08
