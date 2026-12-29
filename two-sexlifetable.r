@@ -864,8 +864,21 @@ theme_clean_axes <- theme_classic(base_size = 14) +
   )
 
 minor_y_ticks <- guides(y = guide_axis(minor.ticks = TRUE))
+save_individual_panels <- function(plots, filename, width, height) {
+  grDevices::png(filename = filename, width = width, height = height,
+                 units = "in", res = 400, bg = "white")
+  grid::grid.newpage()
+  grid::pushViewport(grid::viewport(layout = grid::grid.layout(nrow = 2, ncol = 2)))
+  for (i in seq_along(plots)) {
+    row <- if (i <= 2) 1 else 2
+    col <- if (i %% 2 == 1) 1 else 2
+    print(plots[[i]], vp = grid::viewport(layout.pos.row = row, layout.pos.col = col))
+  }
+  grDevices::dev.off()
+}
 
-strain_colors <- c("JDR1-Sus" = "#20252B", "GVT-Aba" = "#555B63", "F1" = "#858B92", "F1'" = "#B0B4B8")
+strain_colors <- c("JDR1-Sus" = "#222222", "GVT-Aba" = "#2F80ED",
+                   "F1" = "#8E55A4", "F1'" = "#E62D2D")
 
 Sxj_all <- Sxj_all %>%
   mutate(
@@ -882,40 +895,58 @@ Sxj_all <- Sxj_all %>%
     Stage = factor(Stage, levels = c("Egg", "L1", "L2", "L3", "L4", "Pupa", "Adult"))
   )
 
-stage_colors <- c("Egg" = "#414851", "L1" = "#414851", "L2" = "#414851", "L3" = "#414851", "L4" = "#414851", "Pupa" = "#414851", "Adult" = "#414851")
-stage_shapes <- c("Egg" = 16, "L1" = 17, "L2" = 15, "L3" = 6, "L4" = 3, "Pupa" = 5, "Adult" = 1)
-stage_linetypes <- c("Egg" = "solid", "L1" = "dashed", "L2" = "dotted", "L3" = "dotdash", "L4" = "twodash", "Pupa" = "longdash", "Adult" = "1F")
-p_sxj <- ggplot(Sxj_all %>%
-                  filter(!is.na(Stage)) %>%
-                  mutate(Strain = factor(as.character(Strain), levels = strain_order)),
-                aes(x = Age, y = Sxj, color = Stage, shape = Stage, linetype = Stage, group = Stage)) +
-  geom_line(linewidth = 0.35) +
-  geom_point(size = 1.7, stroke = 0.55, fill = "white") +
-  geom_text(
-    data = data.frame(
-      Strain = factor(strain_order, levels = strain_order),
-      Age = 25, Sxj = 0, label = "Age (days)"
-    ),
-    aes(x = Age, y = Sxj, label = label),
-    inherit.aes = FALSE,
-    vjust = 5.8,
-    size = 3,
-    color = "black"
-  ) +
-  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
-             as.table = TRUE, dir = "h") +
-  scale_color_manual(values = stage_colors, name = "Stage") +
-  scale_shape_manual(values = stage_shapes, name = "Stage") +
-  scale_linetype_manual(values = stage_linetypes, name = "Stage") +
-  scale_x_continuous(breaks = seq(0, 50, 10)) +
-  scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
-  coord_cartesian(clip = "off") +
-  labs(x = NULL, y = expression(S[xj])) +
-  theme_clean_axes +
-  minor_y_ticks +
-  theme(plot.margin = margin(5.5, 5.5, 30, 5.5), legend.key.width = unit(1.0, "lines"))
-ggsave(paste0(out_prefix, "_Sxj_panels.png"),
-       plot = p_sxj, dpi = 400, width = 12, height = 7.2, bg = "white")
+stage_colors <- c(
+  "Egg" = "#333333", "L1" = "#2F80ED", "L2" = "#E62D2D",
+  "L3" = "#8A8A8A", "L4" = "#5AA9FF", "Pupa" = "#F27B7B",
+  "Adult" = "#B0B0B0"
+)
+stage_shapes <- c(
+  "Egg" = 16,
+  "L1" = 17,
+  "L2" = 15,
+  "L3" = 25,
+  "L4" = 18,
+  "Pupa" = 23,
+  "Adult" = 21
+)
+
+p_sxj_panels <- lapply(strain_order, function(genotype) {
+  panel_data <- Sxj_all %>%
+    filter(!is.na(Stage), as.character(Strain) == genotype)
+
+  ggplot(panel_data, aes(x = Age, y = Sxj, color = Stage,
+                         shape = Stage, linetype = Stage, group = Stage)) +
+    geom_line(linewidth = 0.45, na.rm = TRUE) +
+    geom_point(size = 1.4, stroke = 0.45, fill = "white", na.rm = TRUE) +
+    scale_color_manual(values = stage_colors, name = "Stage", drop = FALSE) +
+    scale_shape_manual(values = stage_shapes, name = "Stage", drop = FALSE) +
+    scale_linetype_manual(
+      values = c(Egg = "solid", L1 = "dashed", L2 = "dotted", L3 = "dotdash",
+                 L4 = "longdash", Pupa = "solid", Adult = "solid"),
+      name = "Stage", drop = FALSE
+    ) +
+    scale_x_continuous(breaks = seq(0, 50, 10), limits = c(0, 50)) +
+    scale_y_continuous(breaks = seq(0, 1, 0.25), limits = c(0, 1)) +
+    labs(title = genotype, x = "Age (days)",
+         y = expression("Survival (" * S[xj] * ")")) +
+    theme_clean_axes +
+    theme(
+      plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+      axis.title = element_text(size = 10, color = "black"),
+      axis.text = element_text(size = 9, color = "black"),
+      legend.position = "right",
+      legend.title = element_text(size = 9, color = "black"),
+      legend.text = element_text(size = 8.5, color = "black"),
+      legend.key.width = grid::unit(0.4, "cm"),
+      plot.margin = margin(5, 5, 5, 5)
+    )
+})
+
+save_individual_panels(
+  p_sxj_panels,
+  paste0(out_prefix, "_Sxj_panels.png"),
+  width = 12, height = 6.93
+)
 df_plot <- lxsex_all %>%
   filter(Sex != "Unknown") %>%
   mutate(
@@ -946,7 +977,7 @@ p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
   geom_line(linewidth = 0.5) +
   geom_hline(yintercept = 0.5, linetype = "dashed",
              color = "gray50", linewidth = 0.5) +
-  scale_color_manual(values = strain_colors, name = "Strain") +
+  scale_color_manual(values = strain_colors, name = "Genotype") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
   labs(
@@ -960,33 +991,34 @@ p_pfx <- ggplot(pf_audit, aes(x = Age, y = pf_x, color = Strain)) +
 ggsave(paste0(out_prefix, "_pf_by_age.png"),
        plot = p_pfx, dpi = 400, width = 8, height = 5, bg = "white")
 
-p_mx <- ggplot(lt_all, aes(x = Age, y = mx, linetype = Strain, group = Strain)) +
-  geom_line(linewidth = 0.55, color = "#414851") +
-  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed",
-                                   "F1" = "dotdash", "F1'" = "longdash"),
-                        name = "Genotype") +
+p_mx <- ggplot(lt_all, aes(x = Age, y = mx, color = Strain)) +
+  geom_line(linewidth = 0.5) +
+  geom_point(size = 1.5) +
+  scale_color_manual(values = strain_colors, name = "Genotype") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
   labs(x = "Age (days)", y = expression(m[x] ~ "(eggs/female/day)")) +
   theme_clean_axes +
   minor_y_ticks
 
 ggsave(paste0(out_prefix, "_mx.png"),
-       plot = p_mx, dpi = 400, width = 8, height = 5, bg = "white")
+       plot = p_mx, dpi = 400, width = 8, height = 4.28, bg = "white")
 
 p_Vx <- ggplot(Vx_all %>% filter(!is.na(Vx)),
-               aes(x = Age, y = Vx, linetype = Strain, group = Strain)) +
-  geom_line(linewidth = 0.55, color = "#414851") +
-  scale_linetype_manual(values = c("JDR1-Sus" = "solid", "GVT-Aba" = "dashed",
-                                   "F1" = "dotdash", "F1'" = "longdash"),
-                        name = "Genotype") +
+               aes(x = Age, y = Vx, color = Strain)) +
+  geom_line(linewidth = 0.5) +
+  geom_point(size = 1.5) +
+  scale_color_manual(values = strain_colors, name = "Genotype") +
   scale_x_continuous(breaks = seq(0, 50, 5), limits = c(0, 50)) +
-  scale_y_continuous(breaks = seq(0, 15, 5), expand = expansion(mult = c(0, 0.05))) +
-  labs(x = "Age (days)", y = expression(V[x])) +
+  labs(
+    x = "Age (days)",
+    y = expression("Age-stage-specific reproductive value (" * V[xj] * ")")
+  ) +
   theme_clean_axes +
   minor_y_ticks
 
 ggsave(paste0(out_prefix, "_Vx.png"),
-       plot = p_Vx, dpi = 400, width = 8, height = 5, bg = "white")
+       plot = p_Vx, dpi = 400, width = 8, height = 4.28, bg = "white")
+
 exj_plot <- exj_all %>%
   filter(!is.na(exj_approx)) %>%
   mutate(
@@ -1005,36 +1037,39 @@ exj_plot <- exj_all %>%
   ) %>%
   filter(!is.na(Stage))
 
-p_exj <- ggplot(exj_plot, aes(x = Age, y = exj_approx, color = Stage, shape = Stage)) +
-  geom_segment(aes(xend = Age, y = 0, yend = exj_approx), color = "#7B858D", linetype = "dotted", linewidth = 0.3, alpha = 0.7) +
-  geom_point(size = 1.7, stroke = 0.55, fill = "white") +
-  geom_text(
-    data = data.frame(
-      Strain = factor(strain_order, levels = strain_order),
-      Age = 25, exj_approx = 0, label = "Age (days)"
-    ),
-    aes(x = Age, y = exj_approx, label = label),
-    inherit.aes = FALSE,
-    vjust = 5.8,
-    size = 3,
-    color = "black"
-  ) +
-  facet_wrap(vars(Strain), scales = "free", nrow = 2, ncol = 2,
-             as.table = TRUE, dir = "h") +
-  scale_color_manual(values = stage_colors, name = "Stage") +
-  scale_shape_manual(values = stage_shapes, name = "Stage") +
-  scale_linetype_manual(values = stage_linetypes, name = "Stage") +
-  scale_x_continuous(breaks = seq(0, 50, 10)) +
-  scale_y_continuous(breaks = seq(0, 30, 5), limits = c(0, 30)) +
-  coord_cartesian(clip = "off") +
-  labs(x = NULL, y = expression("Life expectancy" ~ (e[xj]))) +
-  theme_clean_axes +
-  minor_y_ticks +
-  theme(plot.margin = margin(5.5, 5.5, 30, 5.5), legend.key.width = unit(1.0, "lines"))
-exj_panel_order <- ggplot_build(p_exj)$layout$layout$Strain
-cat("[INFO] exj figure panel order:", paste(exj_panel_order, collapse = " | "), "\n")
-ggsave(paste0(out_prefix, "_exj_approx.png"),
-       plot = p_exj, dpi = 400, width = 12, height = 7.2, bg = "white")
+p_exj_panels <- lapply(strain_order, function(genotype) {
+  panel_data <- exj_plot %>% filter(as.character(Strain) == genotype)
+
+  ggplot(panel_data, aes(x = Age, y = exj_approx,
+                         color = Stage, shape = Stage, group = Stage)) +
+    geom_segment(aes(xend = Age, y = 0, yend = exj_approx),
+                 linewidth = 0.3, alpha = 0.55, na.rm = TRUE) +
+    geom_line(linewidth = 0.4, alpha = 0.75, na.rm = TRUE) +
+    geom_point(size = 1.35, stroke = 0.45, fill = "white", na.rm = TRUE) +
+    scale_color_manual(values = stage_colors, name = "Stage", drop = FALSE) +
+    scale_shape_manual(values = stage_shapes, name = "Stage", drop = FALSE) +
+    scale_x_continuous(breaks = seq(0, 50, 10), limits = c(0, 50)) +
+    scale_y_continuous(breaks = seq(0, 30, 5), limits = c(0, 30)) +
+    labs(title = genotype, x = "Age (days)",
+         y = expression("Life expectancy (" * e[xj] * ")")) +
+    theme_clean_axes +
+    theme(
+      plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+      axis.title = element_text(size = 10, color = "black"),
+      axis.text = element_text(size = 9, color = "black"),
+      legend.position = "right",
+      legend.title = element_text(size = 9, color = "black"),
+      legend.text = element_text(size = 8.5, color = "black"),
+      legend.key.width = grid::unit(0.4, "cm"),
+      plot.margin = margin(5, 5, 5, 5)
+    )
+})
+
+save_individual_panels(
+  p_exj_panels,
+  paste0(out_prefix, "_exj_approx.png"),
+  width = 12, height = 6.93
+)
 ic_long <- bind_rows(
   ic_JDR %>% mutate(Strain = "JDR1-Sus"),
   ic_GVT %>% mutate(Strain = "GVT-Aba"),

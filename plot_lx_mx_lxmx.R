@@ -109,6 +109,8 @@ plots <- lapply(genotype_order, function(genotype) {
     theme(
       plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
       axis.title = element_text(size = 12, face = "bold", color = "black"),
+      axis.title.y.left = element_text(angle = 90),
+      axis.title.y.right = element_text(angle = 90),
       axis.text = element_text(size = 10, face = "bold", color = "black"),
       legend.position = "right",
       legend.text = element_text(size = 9, color = "black"),
@@ -122,7 +124,7 @@ plots <- lapply(genotype_order, function(genotype) {
 grDevices::png(
   filename = output_file,
   width = 16,
-  height = 10,
+  height = 9.12,
   units = "in",
   res = 400,
   bg = "white"
